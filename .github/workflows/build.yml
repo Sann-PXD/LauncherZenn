@@ -18,12 +18,14 @@ jobs:
         with:
           gradle-version: 8.7
       - run: gradle assembleDebug --no-daemon
+      # Ganti nama APK jadi LauncherZenn.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk LauncherZenn.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: launcher-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: LauncherZenn
+          path: LauncherZenn.apk
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
-          name: Ringan v${{ github.run_number }}
-          files: app/build/outputs/apk/debug/*.apk
+          name: LauncherZenn v${{ github.run_number }}
+          files: LauncherZenn.apk
