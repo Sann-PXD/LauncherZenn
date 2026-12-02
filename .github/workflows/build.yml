@@ -1,7 +1,7 @@
 name: Build APK
 on: [push, workflow_dispatch]
 
-# Izin menulis Release
+# Izin menulis Release & menyimpan keystore
 permissions:
   contents: write
 
@@ -17,14 +17,26 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      # icon.jpg di root repo diperkecil jadi 512x512 (hemat RAM) lalu jadi ikon app
+      # Kunci tanda tangan dibuat sekali lalu disimpan di repo, supaya APK baru bisa menimpa yang lama
+      - name: Siapkan keystore
+        run: |
+          if [ ! -f keystore/zenn.jks ]; then
+            mkdir -p keystore
+            keytool -genkeypair -keystore keystore/zenn.jks -alias zenn -keyalg RSA -keysize 2048 -validity 36500 -storepass zennlauncher -keypass zennlauncher -dname "CN=LauncherZenn"
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add keystore/zenn.jks
+            git commit -m "Tambah keystore"
+            git push origin HEAD:${{ github.ref_name }}
+          fi
+      # icon.jpg di root repo diperkecil jadi 512x512 lalu jadi ikon app
       - name: Siapkan ikon
         run: |
           test -f icon.jpg || { echo "icon.jpg belum ada di root repo"; exit 1; }
           command -v convert >/dev/null || sudo apt-get install -y imagemagick
           mkdir -p app/src/main/res/drawable-nodpi
           convert icon.jpg -resize 512x512^ -gravity center -extent 512x512 -quality 90 app/src/main/res/drawable-nodpi/ic_launcher.jpg
-      - run: gradle assembleDebug --no-daemon
+      - run: gradle assembleDebug -PvCode=${{ github.run_number }} --no-daemon
       - run: cp app/build/outputs/apk/debug/app-debug.apk LauncherZenn.apk
       - uses: actions/upload-artifact@v4
         with:
