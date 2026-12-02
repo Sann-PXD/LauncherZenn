@@ -18,6 +18,7 @@
             android:launchMode="singleTask"
             android:stateNotNeeded="true"
             android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustNothing"
             android:configChanges="orientation|screenSize|keyboardHidden">
 
             <!-- Supaya dikenali sebagai launcher (Home) -->
