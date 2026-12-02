@@ -17,8 +17,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
+      # icon.jpg di root repo diperkecil jadi 512x512 (hemat RAM) lalu jadi ikon app
+      - name: Siapkan ikon
+        run: |
+          test -f icon.jpg || { echo "icon.jpg belum ada di root repo"; exit 1; }
+          command -v convert >/dev/null || sudo apt-get install -y imagemagick
+          mkdir -p app/src/main/res/drawable-nodpi
+          convert icon.jpg -resize 512x512^ -gravity center -extent 512x512 -quality 90 app/src/main/res/drawable-nodpi/ic_launcher.jpg
       - run: gradle assembleDebug --no-daemon
-      # Ganti nama APK jadi LauncherZenn.apk
       - run: cp app/build/outputs/apk/debug/app-debug.apk LauncherZenn.apk
       - uses: actions/upload-artifact@v4
         with:
