@@ -26,26 +26,65 @@ object Ui {
     }
 }
 
-// Ikon folder: kotak transparan berisi pratinjau 4 app (2x2)
-class FolderIconView(ctx: Context, private val bms: List<Bitmap?>) : View(ctx) {
+// Ubin folder ala HyperOS: grid ikon gc x gr, bisa dengan/ tanpa latar
+class FolderTileView(
+    ctx: Context,
+    private val bms: List<Bitmap?>,
+    private val gc: Int,
+    private val gr: Int,
+    private val withBg: Boolean
+) : View(ctx) {
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
 
     init {
         bg.color = 0x55FFFFFF
     }
 
+    private fun pad(): Float = if (withBg) min(width, height) * 0.08f else 0f
+
+    private fun cell(): Float {
+        val pd = pad()
+        return min((width - 2 * pd) / gc, (height - 2 * pd) / gr)
+    }
+
+    private fun ox(c: Float): Float = (width - c * gc) / 2f
+
+    private fun oy(c: Float): Float = (height - c * gr) / 2f
+
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
-        c.drawRoundRect(0f, 0f, w, height.toFloat(), w * 0.22f, w * 0.22f, bg)
-        val pad = w * 0.1f
-        val gap = w * 0.06f
-        val s = (w - 2 * pad - gap) / 2f
-        for (i in 0 until min(4, bms.size)) {
-            val b = bms[i] ?: continue
-            val x = pad + (i % 2) * (s + gap)
-            val y = pad + (i / 2) * (s + gap)
-            c.drawBitmap(b, null, RectF(x, y, x + s, y + s), p)
+        val h = height.toFloat()
+        if (withBg) {
+            val rad = min(w, h) * 0.22f
+            c.drawRoundRect(0f, 0f, w, h, rad, rad, bg)
         }
+        val cl = cell()
+        if (cl <= 0f) return
+        val x0 = ox(cl)
+        val y0 = oy(cl)
+        val ic = cl * 0.84f
+        val gap = (cl - ic) / 2f
+        val n = min(bms.size, gc * gr)
+        for (i in 0 until n) {
+            val b = bms[i] ?: continue
+            val x = x0 + (i % gc) * cl + gap
+            val y = y0 + (i / gc) * cl + gap
+            rect.set(x, y, x + ic, y + ic)
+            c.drawBitmap(b, null, rect, p)
+        }
+    }
+
+    // Index ikon yang disentuh, atau -1
+    fun hit(x: Float, y: Float): Int {
+        val cl = cell()
+        if (cl <= 0f) return -1
+        if (x < ox(cl) || y < oy(cl)) return -1
+        val col = ((x - ox(cl)) / cl).toInt()
+        val row = ((y - oy(cl)) / cl).toInt()
+        if (col !in 0 until gc || row !in 0 until gr) return -1
+        val i = row * gc + col
+        return if (i < bms.size && bms[i] != null) i else -1
     }
 }
