@@ -12,7 +12,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 
-// Widget foto bawaan: sudut membulat, ganti foto dengan crossfade
+// Widget foto: sudut membulat, pinggiran kaca, ganti foto dengan crossfade
 class PhotoWidget(ctx: Context, private val radius: Float) : FrameLayout(ctx) {
     private val front = ImageView(ctx)
     private val back = ImageView(ctx)
@@ -25,7 +25,7 @@ class PhotoWidget(ctx: Context, private val radius: Float) : FrameLayout(ctx) {
                 outline.setRoundRect(0, 0, view.width, view.height, radius)
             }
         }
-        setBackgroundColor(0x33FFFFFF)
+        setBackgroundColor(Color.argb(60, 255, 255, 255))
         front.scaleType = ImageView.ScaleType.CENTER_CROP
         back.scaleType = ImageView.ScaleType.CENTER_CROP
         hint.text = "Ketuk untuk pilih foto"
@@ -36,6 +36,7 @@ class PhotoWidget(ctx: Context, private val radius: Float) : FrameLayout(ctx) {
         addView(back, LayoutParams(mp, mp))
         addView(front, LayoutParams(mp, mp))
         addView(hint, LayoutParams(mp, mp))
+        foreground = GlassDrawable(radius, GlassDrawable.RIM, 2.2f * ctx.resources.displayMetrics.density)
     }
 
     fun tampil(b: Bitmap?, animasi: Boolean) {
