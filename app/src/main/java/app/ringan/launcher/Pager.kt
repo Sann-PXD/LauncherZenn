@@ -5,7 +5,7 @@ import android.content.Context
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import kotlin.math.abs
@@ -24,14 +24,28 @@ class PageView(ctx: Context) : FrameLayout(ctx) {
 class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     var pageW = 0
     var onPage: ((Int) -> Unit)? = null
+    var onScroll: ((Int) -> Unit)? = null
     var onLong: (() -> Unit)? = null
+    var onSwipeDown: (() -> Unit)? = null
     private var flung = false
     private var lastPage = -1
     private var anim: ValueAnimator? = null
 
+    // Kurva easeOutQuint: awal cepat, akhir sangat lembut
+    private val ease = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
     private val det = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(e: MotionEvent) {
             onLong?.invoke()
+        }
+
+        // Geser ke bawah di area kosong = buka pencarian
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            if (e1 != null && vy > 900f && abs(vy) > abs(vx) * 1.5f && e2.y - e1.y > 140f) {
+                onSwipeDown?.invoke()
+                return true
+            }
+            return false
         }
     })
 
@@ -44,8 +58,8 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
 
     fun halaman(): Int = if (pageW > 0) (scrollX.toFloat() / pageW).roundToInt() else 0
 
-    // Pindah ke halaman dengan animasi decelerate
-    fun go(page: Int, durasi: Long = 360L) {
+    // Pindah ke halaman dengan animasi easeOutQuint
+    fun go(page: Int, durasi: Long = 400L) {
         if (pageW <= 0) return
         val maxPage = max(0, jumlah() - 1)
         val x = page.coerceIn(0, maxPage) * pageW
@@ -53,7 +67,7 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
         if (x == scrollX) return
         val a = ValueAnimator.ofInt(scrollX, x)
         a.duration = durasi
-        a.interpolator = DecelerateInterpolator(2f)
+        a.interpolator = ease
         a.addUpdateListener { scrollTo(it.animatedValue as Int, 0) }
         a.start()
         anim = a
@@ -113,6 +127,7 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
         efek()
+        onScroll?.invoke(l)
         if (pageW > 0) {
             val p = (l.toFloat() / pageW).roundToInt()
             if (p != lastPage) {
