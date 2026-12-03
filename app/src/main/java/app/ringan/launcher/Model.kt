@@ -2,6 +2,7 @@ package app.ringan.launcher
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.max
 import kotlin.math.min
 
 // Ukuran folder: sel yang dipakai (sc x sr) dan isi ikon (gc x gr)
@@ -19,22 +20,72 @@ object FolderSizes {
     fun get(id: String): FolderSize = all.firstOrNull { it.id == id } ?: all[0]
 }
 
-// Isi halaman: app, folder, atau widget foto
+// Isi halaman: app, folder, atau widget. col/row = posisi bebas di grid
 class Item(val type: Int, val id: String) {
-    var name: String = ""
-    var keys: MutableList<String> = ArrayList()
-    var size: String = "1x1"
+    var name = ""
+    var keys = ArrayList<String>()
+    var fp = ArrayList<Int>()   // posisi isi folder (baris*4+kolom), sejajar dengan keys
+    var size = "1x1"
+    var col = -1
+    var row = -1
+    var kind = ""               // jenis widget
+    var sc = 1                  // lebar widget (sel), -1 = selebar layar
+    var sr = 1
+    var wid = -1                // id widget bawaan HP
 
-    fun spanC(cols: Int): Int {
-        if (type == WIDGET) return cols
-        if (type == FOLDER) return min(FolderSizes.get(size).sc, cols)
-        return 1
+    fun spanC(cols: Int): Int = when (type) {
+        WIDGET -> if (sc < 0) cols else min(max(sc, 1), cols)
+        FOLDER -> min(FolderSizes.get(size).sc, cols)
+        else -> 1
     }
 
-    fun spanR(rows: Int): Int {
-        if (type == WIDGET) return min(2, rows)
-        if (type == FOLDER) return min(FolderSizes.get(size).sr, rows)
-        return 1
+    fun spanR(rows: Int): Int = when (type) {
+        WIDGET -> min(max(sr, 1), rows)
+        FOLDER -> min(FolderSizes.get(size).sr, rows)
+        else -> 1
+    }
+
+    fun addApp(key: String) {
+        var p = 0
+        while (fp.contains(p)) p++
+        keys.add(key)
+        fp.add(p)
+    }
+
+    fun delApp(key: String) {
+        val i = keys.indexOf(key)
+        if (i >= 0) {
+            keys.removeAt(i)
+            fp.removeAt(i)
+        }
+    }
+
+    fun retain(valid: Set<String>) {
+        var i = 0
+        while (i < keys.size) {
+            if (keys[i] in valid) {
+                i++
+            } else {
+                keys.removeAt(i)
+                fp.removeAt(i)
+            }
+        }
+    }
+
+    // Pastikan tiap app di folder punya posisi unik
+    fun fixFp() {
+        while (fp.size < keys.size) fp.add(-1)
+        while (fp.size > keys.size) fp.removeAt(fp.size - 1)
+        val used = HashSet<Int>()
+        for (i in keys.indices) {
+            var p = fp[i]
+            if (p < 0 || used.contains(p)) {
+                p = 0
+                while (used.contains(p)) p++
+                fp[i] = p
+            }
+            used.add(p)
+        }
     }
 
     companion object {
@@ -44,7 +95,6 @@ class Item(val type: Int, val id: String) {
     }
 }
 
-// Posisi item di grid
 class Slot(val item: Item, val col: Int, val row: Int, val spanC: Int, val spanR: Int)
 
 // Tata letak layar utama: halaman, dock, dan app yang disembunyikan dari layar utama
@@ -53,60 +103,83 @@ class Tata {
     var dock: MutableList<String> = ArrayList()
     var removed: MutableSet<String> = HashSet()
 
-    private fun bebas(used: Array<BooleanArray>, r: Int, c: Int, sr: Int, sc: Int): Boolean {
-        for (i in r until r + sr) {
-            for (j in c until c + sc) {
-                if (used[i][j]) return false
-            }
+    // Apakah kotak (c,r,sc,sr) kosong? ign = item yang diabaikan (yang sedang dipindah)
+    fun free(items: List<Item>, cols: Int, rows: Int, c: Int, r: Int, sc: Int, sr: Int, ign: Item?): Boolean {
+        if (c < 0 || r < 0 || c + sc > cols || r + sr > rows) return false
+        for (o in items) {
+            if (o === ign || o.col < 0) continue
+            if (c < o.col + o.spanC(cols) && o.col < c + sc && r < o.row + o.spanR(rows) && o.row < r + sr) return false
         }
         return true
     }
 
-    // Susun item ke grid (first-fit, mendukung item besar). Hasil: slot + jumlah item yang muat
-    fun flow(items: List<Item>, cols: Int, rows: Int): Pair<List<Slot>, Int> {
-        val out = ArrayList<Slot>()
-        val used = Array(rows) { BooleanArray(cols) }
-        var n = 0
-        for (item in items) {
-            val sc = item.spanC(cols)
-            val sr = item.spanR(rows)
-            var found = false
+    // Tempat kosong terdekat dari (c,r)
+    fun nearest(items: List<Item>, cols: Int, rows: Int, c: Int, r: Int, sc: Int, sr: Int, ign: Item?): IntArray? {
+        var best: IntArray? = null
+        var bd = Int.MAX_VALUE
+        for (rr in 0..rows - sr) {
+            for (cc in 0..cols - sc) {
+                if (free(items, cols, rows, cc, rr, sc, sr, ign)) {
+                    val d = (cc - c) * (cc - c) + (rr - r) * (rr - r)
+                    if (d < bd) {
+                        bd = d
+                        best = intArrayOf(cc, rr)
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    // Rapikan satu halaman: posisi tersimpan dipertahankan, yang bentrok/belum punya posisi diisi ke tempat kosong pertama
+    fun fit(items: MutableList<Item>, cols: Int, rows: Int): List<Item> {
+        val ok = ArrayList<Item>()
+        val pending = ArrayList<Item>()
+        for (x in items) {
+            if (x.col >= 0 && free(ok, cols, rows, x.col, x.row, x.spanC(cols), x.spanR(rows), null)) ok.add(x) else pending.add(x)
+        }
+        val over = ArrayList<Item>()
+        for (x in pending) {
+            val sc = x.spanC(cols)
+            val sr = x.spanR(rows)
+            var placed = false
             var r = 0
-            while (!found && r + sr <= rows) {
+            while (!placed && r + sr <= rows) {
                 var c = 0
-                while (!found && c + sc <= cols) {
-                    if (bebas(used, r, c, sr, sc)) {
-                        for (i in r until r + sr) {
-                            for (j in c until c + sc) used[i][j] = true
-                        }
-                        out.add(Slot(item, c, r, sc, sr))
-                        found = true
+                while (!placed && c + sc <= cols) {
+                    if (free(ok, cols, rows, c, r, sc, sr, null)) {
+                        x.col = c
+                        x.row = r
+                        ok.add(x)
+                        placed = true
                     }
                     c++
                 }
                 r++
             }
-            if (!found) break
-            n++
+            if (!placed) over.add(x)
         }
-        return Pair(out, n)
+        items.clear()
+        items.addAll(ok)
+        return over
     }
 
-    // Item yang tidak muat di satu halaman dipindah ke halaman berikutnya
+    // Yang tidak muat di satu halaman dipindah ke halaman berikutnya
     fun normalize(cols: Int, rows: Int) {
         var p = 0
         while (p < pages.size) {
-            val items = pages[p]
-            val n = flow(items, cols, rows).second
-            if (n > 0 && n < items.size) {
-                val over = ArrayList<Item>(items.subList(n, items.size))
-                while (items.size > n) items.removeAt(items.size - 1)
+            val over = fit(pages[p], cols, rows)
+            if (over.isNotEmpty()) {
                 if (p + 1 >= pages.size) pages.add(ArrayList())
+                for (o in over) o.col = -1
                 pages[p + 1].addAll(0, over)
             }
             p++
         }
     }
+
+    fun slotsOf(items: List<Item>, cols: Int, rows: Int): List<Slot> =
+        items.filter { it.col >= 0 }.map { Slot(it, it.col, it.row, it.spanC(cols), it.spanR(rows)) }
 
     fun placedKeys(): Set<String> {
         val s = HashSet<String>()
@@ -133,14 +206,14 @@ class Tata {
                 if (item.type == Item.APP && item.id == key) {
                     it2.remove()
                 } else if (item.type == Item.FOLDER) {
-                    item.keys.remove(key)
+                    item.delApp(key)
                 }
             }
         }
         cleanFolders()
     }
 
-    // Folder kosong dihapus, folder berisi 1 app jadi app biasa
+    // Folder kosong dihapus, folder berisi 1 app jadi app biasa (posisi tetap)
     fun cleanFolders() {
         for (pg in pages) {
             var i = 0
@@ -152,7 +225,10 @@ class Tata {
                         continue
                     }
                     if (item.keys.size == 1) {
-                        pg[i] = Item(Item.APP, item.keys[0])
+                        val a = Item(Item.APP, item.keys[0])
+                        a.col = item.col
+                        a.row = item.row
+                        pg[i] = a
                     }
                 }
                 i++
@@ -178,9 +254,18 @@ class Tata {
                 j.put("id", item.id)
                 j.put("n", item.name)
                 j.put("s", item.size)
+                j.put("c", item.col)
+                j.put("r", item.row)
+                j.put("kd", item.kind)
+                j.put("sc", item.sc)
+                j.put("sr", item.sr)
+                j.put("w", item.wid)
                 val k = JSONArray()
                 for (x in item.keys) k.put(x)
                 j.put("k", k)
+                val f = JSONArray()
+                for (x in item.fp) f.put(x)
+                j.put("f", f)
                 arr.put(j)
             }
             pa.put(arr)
@@ -209,9 +294,26 @@ class Tata {
                         val item = Item(jo.getInt("t"), jo.getString("id"))
                         item.name = jo.optString("n", "")
                         item.size = jo.optString("s", "1x1")
+                        item.col = jo.optInt("c", -1)
+                        item.row = jo.optInt("r", -1)
+                        item.kind = jo.optString("kd", "")
+                        item.sc = jo.optInt("sc", 1)
+                        item.sr = jo.optInt("sr", 1)
+                        item.wid = jo.optInt("w", -1)
                         val k = jo.optJSONArray("k")
                         if (k != null) {
                             for (x in 0 until k.length()) item.keys.add(k.getString(x))
+                        }
+                        val f = jo.optJSONArray("f")
+                        if (f != null) {
+                            for (x in 0 until f.length()) item.fp.add(f.getInt(x))
+                        }
+                        item.fixFp()
+                        // Widget lama (versi sebelumnya) = foto lebar
+                        if (item.type == Item.WIDGET && item.kind.isEmpty()) {
+                            item.kind = "photo1"
+                            item.sc = -1
+                            item.sr = 2
                         }
                         pg.add(item)
                     }
