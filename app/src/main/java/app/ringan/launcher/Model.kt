@@ -2,11 +2,40 @@ package app.ringan.launcher
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.min
+
+// Ukuran folder: sel yang dipakai (sc x sr) dan isi ikon (gc x gr)
+class FolderSize(val id: String, val sc: Int, val sr: Int, val gc: Int, val gr: Int, val label: String)
+
+object FolderSizes {
+    val all = listOf(
+        FolderSize("1x1", 1, 1, 3, 3, "1×1 · mini 3×3"),
+        FolderSize("2x1", 2, 1, 4, 1, "2×1 · 4 ikon sebaris"),
+        FolderSize("3x1", 3, 1, 6, 1, "3×1 · 6 ikon sebaris"),
+        FolderSize("2x2", 2, 2, 3, 3, "2×2 · isi 3×3"),
+        FolderSize("3x3", 3, 3, 5, 5, "3×3 · isi 5×5")
+    )
+
+    fun get(id: String): FolderSize = all.firstOrNull { it.id == id } ?: all[0]
+}
 
 // Isi halaman: app, folder, atau widget foto
 class Item(val type: Int, val id: String) {
     var name: String = ""
     var keys: MutableList<String> = ArrayList()
+    var size: String = "1x1"
+
+    fun spanC(cols: Int): Int {
+        if (type == WIDGET) return cols
+        if (type == FOLDER) return min(FolderSizes.get(size).sc, cols)
+        return 1
+    }
+
+    fun spanR(rows: Int): Int {
+        if (type == WIDGET) return min(2, rows)
+        if (type == FOLDER) return min(FolderSizes.get(size).sr, rows)
+        return 1
+    }
 
     companion object {
         const val APP = 0
@@ -15,7 +44,7 @@ class Item(val type: Int, val id: String) {
     }
 }
 
-// Posisi item di grid halaman
+// Posisi item di grid
 class Slot(val item: Item, val col: Int, val row: Int, val spanC: Int, val spanR: Int)
 
 // Tata letak layar utama: halaman, dock, dan app yang disembunyikan dari layar utama
@@ -24,30 +53,40 @@ class Tata {
     var dock: MutableList<String> = ArrayList()
     var removed: MutableSet<String> = HashSet()
 
-    // Susun item ke grid. Hasil: slot yang muat + jumlah item yang muat
+    private fun bebas(used: Array<BooleanArray>, r: Int, c: Int, sr: Int, sc: Int): Boolean {
+        for (i in r until r + sr) {
+            for (j in c until c + sc) {
+                if (used[i][j]) return false
+            }
+        }
+        return true
+    }
+
+    // Susun item ke grid (first-fit, mendukung item besar). Hasil: slot + jumlah item yang muat
     fun flow(items: List<Item>, cols: Int, rows: Int): Pair<List<Slot>, Int> {
         val out = ArrayList<Slot>()
-        var c = 0
-        var r = 0
+        val used = Array(rows) { BooleanArray(cols) }
         var n = 0
         for (item in items) {
-            if (item.type == Item.WIDGET) {
-                if (c != 0) {
-                    c = 0
-                    r++
+            val sc = item.spanC(cols)
+            val sr = item.spanR(rows)
+            var found = false
+            var r = 0
+            while (!found && r + sr <= rows) {
+                var c = 0
+                while (!found && c + sc <= cols) {
+                    if (bebas(used, r, c, sr, sc)) {
+                        for (i in r until r + sr) {
+                            for (j in c until c + sc) used[i][j] = true
+                        }
+                        out.add(Slot(item, c, r, sc, sr))
+                        found = true
+                    }
+                    c++
                 }
-                if (r + 2 > rows) break
-                out.add(Slot(item, 0, r, cols, 2))
-                r += 2
-            } else {
-                if (r >= rows) break
-                out.add(Slot(item, c, r, 1, 1))
-                c++
-                if (c >= cols) {
-                    c = 0
-                    r++
-                }
+                r++
             }
+            if (!found) break
             n++
         }
         return Pair(out, n)
@@ -138,6 +177,7 @@ class Tata {
                 j.put("t", item.type)
                 j.put("id", item.id)
                 j.put("n", item.name)
+                j.put("s", item.size)
                 val k = JSONArray()
                 for (x in item.keys) k.put(x)
                 j.put("k", k)
@@ -168,6 +208,7 @@ class Tata {
                         val jo = arr.getJSONObject(j)
                         val item = Item(jo.getInt("t"), jo.getString("id"))
                         item.name = jo.optString("n", "")
+                        item.size = jo.optString("s", "1x1")
                         val k = jo.optJSONArray("k")
                         if (k != null) {
                             for (x in 0 until k.length()) item.keys.add(k.getString(x))
