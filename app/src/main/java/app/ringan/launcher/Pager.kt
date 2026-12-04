@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.view.GestureDetector
 import android.view.MotionEvent
-import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -13,15 +12,14 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
-// Halaman tanpa layer tumpang tindih: alpha & scale jadi ringan di GPU
+// Halaman tanpa layer tumpang tindih: alpha & scale ringan di GPU
 class PageView(ctx: Context) : FrameLayout(ctx) {
     override fun hasOverlappingRendering(): Boolean = false
 }
 
-// Pager geser: snap halus, efek zoom-out + miring 3D + redup yang jelas terlihat
+// Pager geser: snap halus, efek zoom-out + miring 3D + redup (tanpa layer GPU tambahan supaya hemat RAM)
 class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     var pageW = 0
     var onPage: ((Int) -> Unit)? = null
@@ -31,12 +29,8 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     private var flung = false
     private var lastPage = -1
     private var anim: ValueAnimator? = null
-    private var layered = false
     private val dens = ctx.resources.displayMetrics.density
     private val ease = PathInterpolator(0.22f, 1f, 0.36f, 1f)
-
-    // Layer GPU hanya aktif saat menggulir supaya gerakan sangat ringan
-    private val idle = Runnable { layers(View.LAYER_TYPE_NONE) }
 
     private val det = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(e: MotionEvent) {
@@ -58,12 +52,6 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     }
 
     private fun jumlah(): Int = (getChildAt(0) as? ViewGroup)?.childCount ?: 0
-
-    private fun layers(t: Int) {
-        val c = getChildAt(0) as? ViewGroup ?: return
-        for (i in 0 until c.childCount) c.getChildAt(i).setLayerType(t, null)
-        layered = t != View.LAYER_TYPE_NONE
-    }
 
     fun halaman(): Int = if (pageW > 0) (scrollX.toFloat() / pageW).roundToInt() else 0
 
@@ -141,9 +129,6 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
-        if (!layered) layers(View.LAYER_TYPE_HARDWARE)
-        removeCallbacks(idle)
-        postDelayed(idle, 160)
         efek()
         onScroll?.invoke(l)
         if (pageW > 0) {
