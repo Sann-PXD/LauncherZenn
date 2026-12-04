@@ -85,7 +85,6 @@ class ClockBigView(ctx: Context) : View(ctx) {
         val y = (h - b.height()) / 2f - b.top
         val top = y + b.top
         val bot = y + b.bottom
-        // 1) kontur gelap tipis supaya terbaca, 2) isi kaca tembus pandang, 3) pinggiran terang
         c.drawText(txt, x, y, dk)
         p.shader = LinearGradient(0f, top, 0f, bot, Ui.w(165), Ui.w(40), Shader.TileMode.CLAMP)
         c.drawText(txt, x, y, p)
@@ -94,13 +93,23 @@ class ClockBigView(ctx: Context) : View(ctx) {
     }
 }
 
-// Jam analog: jarum jam/menit/detik bergerak halus seperti iPhone
+// Jam analog: jarum bergerak halus (30 fps) hanya saat terlihat; di luar layar cek 2x per detik saja
 class AnalogClockView(ctx: Context) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val disc = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var run = false
+    private val vis = Rect()
+    private var aktif = false
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!aktif) return
+            val tampak = getGlobalVisibleRect(vis) && vis.width() > width / 3
+            if (tampak) invalidate()
+            postDelayed(this, if (tampak) 33L else 500L)
+        }
+    }
 
     init {
         disc.color = Ui.w(26)
@@ -111,19 +120,22 @@ class AnalogClockView(ctx: Context) : View(ctx) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        run = true
-        invalidate()
+        aktif = true
+        removeCallbacks(ticker)
+        post(ticker)
     }
 
     override fun onDetachedFromWindow() {
-        run = false
+        aktif = false
+        removeCallbacks(ticker)
         super.onDetachedFromWindow()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        run = visibility == VISIBLE
-        if (run) invalidate()
+        aktif = visibility == VISIBLE
+        removeCallbacks(ticker)
+        if (aktif) post(ticker)
     }
 
     private fun hand(c: Canvas, cx: Float, cy: Float, deg: Float, len: Float, wd: Float, a: Int) {
@@ -157,7 +169,6 @@ class AnalogClockView(ctx: Context) : View(ctx) {
         hand(c, cx, cy, (t % 3600000L) / 3600000f * 360f, r * 0.78f, 3f * d, 255)
         hand(c, cx, cy, (t % 60000L) / 60000f * 360f, r * 0.9f, 1.3f * d, 210)
         c.drawCircle(cx, cy, 3.4f * d, dot)
-        if (run) postInvalidateOnAnimation()
     }
 }
 
