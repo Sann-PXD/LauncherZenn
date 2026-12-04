@@ -20,10 +20,12 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 
-// Jam besar angka: mengikuti jam & format 12/24 jam HP, update tiap menit
+// Jam besar angka tanpa latar: angkanya sendiri liquid glass. Mengikuti jam & format 12/24 jam HP
 class ClockBigView(ctx: Context) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val s = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dk = Paint(Paint.ANTI_ALIAS_FLAG)
     private val b = Rect()
     private var txt = ""
     private val rc = object : BroadcastReceiver() {
@@ -32,13 +34,15 @@ class ClockBigView(ctx: Context) : View(ctx) {
 
     init {
         val tf = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-        p.typeface = tf
-        s.typeface = tf
-        p.textScaleX = 0.72f
-        s.textScaleX = 0.72f
+        for (x in arrayOf(p, s, dk)) {
+            x.typeface = tf
+            x.textScaleX = 0.72f
+        }
         s.style = Paint.Style.STROKE
-        s.strokeWidth = 2f * ctx.resources.displayMetrics.density
-        s.color = Ui.w(110)
+        s.strokeWidth = 1.8f * d
+        dk.style = Paint.Style.STROKE
+        dk.strokeWidth = 4f * d
+        dk.color = Color.argb(46, 0, 0, 0)
         upd()
     }
 
@@ -71,14 +75,21 @@ class ClockBigView(ctx: Context) : View(ctx) {
         p.textSize = 100f
         p.getTextBounds(txt, 0, txt.length, b)
         if (b.width() <= 0 || b.height() <= 0) return
-        val k = min(w * 0.9f / b.width(), h * 0.74f / b.height())
-        p.textSize = 100f * k
-        s.textSize = p.textSize
+        val k = min(w * 0.92f / b.width(), h * 0.8f / b.height())
+        val ts = 100f * k
+        p.textSize = ts
+        s.textSize = ts
+        dk.textSize = ts
         p.getTextBounds(txt, 0, txt.length, b)
         val x = (w - b.width()) / 2f - b.left
         val y = (h - b.height()) / 2f - b.top
-        p.shader = LinearGradient(0f, y + b.top, 0f, y + b.bottom, Ui.w(240), Ui.w(115), Shader.TileMode.CLAMP)
+        val top = y + b.top
+        val bot = y + b.bottom
+        // 1) kontur gelap tipis supaya terbaca, 2) isi kaca tembus pandang, 3) pinggiran terang
+        c.drawText(txt, x, y, dk)
+        p.shader = LinearGradient(0f, top, 0f, bot, Ui.w(165), Ui.w(40), Shader.TileMode.CLAMP)
         c.drawText(txt, x, y, p)
+        s.shader = LinearGradient(x, top, x + b.width(), bot, Ui.w(255), Ui.w(60), Shader.TileMode.CLAMP)
         c.drawText(txt, x, y, s)
     }
 }
@@ -92,7 +103,7 @@ class AnalogClockView(ctx: Context) : View(ctx) {
     private var run = false
 
     init {
-        disc.color = Ui.w(30)
+        disc.color = Ui.w(26)
         line.style = Paint.Style.STROKE
         line.strokeCap = Paint.Cap.ROUND
         dot.color = Color.WHITE
