@@ -7,6 +7,7 @@ import android.app.AlertDialog
 import android.app.WallpaperManager
 import android.app.role.RoleManager
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
@@ -46,6 +47,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import org.xmlpull.v1.XmlPullParser
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -128,6 +130,7 @@ class MainActivity : Activity() {
     private lateinit var libPage: PageView
 
     private val wm: WallpaperManager by lazy { WallpaperManager.getInstance(this) }
+    private val io = Executors.newSingleThreadExecutor()
 
     private var tata = Tata()
     private var apps: List<App> = emptyList()
@@ -150,19 +153,27 @@ class MainActivity : Activity() {
     private var paused = false
     private var firstResume = true
 
-    // Geometri grid
+    // Geometri grid: gr = jumlah setengah-baris, subH = tinggi satu setengah-baris
     private var cols = 4
     private var rows = 6
+    private var gr = 12
     private var labelsOn = true
     private var gridPadX = 0
     private var gridPadY = 0
     private var cellW = 0
     private var cellH = 0
+    private var subH = 0
     private var iconPx = 0
     private var dockIcon = 0
     private val pageSlots = HashMap<Int, List<Slot>>()
     private val cellViews = HashMap<String, View>()
     private val posNew = HashMap<String, FloatArray>()
+    private val oldPos = HashMap<String, FloatArray>()
+
+    // Halaman dibangun malas: hanya halaman aktif +-1 yang punya view (hemat RAM)
+    private val pageViews = ArrayList<PageView>()
+    private val built = HashSet<Int>()
+    private val awCache = HashMap<Int, AppWidgetHostView>()
 
     // Drag
     private var dragging = false
@@ -212,6 +223,7 @@ class MainActivity : Activity() {
     private val photoBmps = HashMap<String, Bitmap>()
     private val photoIdx = HashMap<String, Int>()
     private val photoSz = HashMap<String, IntArray>()
+    private val photoPg = HashMap<String, Int>()
     private var pickId = ""
     private var pendW: Item? = null
     private var pendPage = 0
@@ -230,6 +242,7 @@ class MainActivity : Activity() {
     private var rsHandle = -1
 
     private val refreshRun = Runnable { refresh() }
+    private val aturRun = Runnable { buangJauh(pager.halaman()) }
 
     // Pantau app dipasang/dihapus di semua profil (termasuk klon)
     private val cb = object : LauncherApps.Callback() {
@@ -247,7 +260,6 @@ class MainActivity : Activity() {
             val lastHome = tata.pages.size - 1
             var target = cur + edgeDir
             if (edgeDir > 0 && cur == lastHome) {
-                // Tahan di tepi kanan halaman terakhir = bikin sheet baru
                 if (tata.pages[lastHome].isEmpty()) return
                 tambahHalamanLive()
                 target = lastHome + 1
@@ -258,10 +270,12 @@ class MainActivity : Activity() {
         }
     }
 
+    // Ganti foto hanya untuk widget di halaman yang sedang terlihat
     private val photoRun = object : Runnable {
         override fun run() {
             if (!paused) {
                 for (id in photoViews.keys.toList()) {
+                    if (photoPg[id] != pager.halaman()) continue
                     val n = fotoList(id).size
                     if (n > 1) {
                         photoIdx[id] = ((photoIdx[id] ?: 0) + 1) % n
@@ -342,6 +356,7 @@ class MainActivity : Activity() {
         pager.onPage = { p ->
             hal = p
             if (p != tata.pages.size) tutupKeyboard()
+            jadwalAtur(p)
         }
         pager.onScroll = { x ->
             animBawah(x)
@@ -537,6 +552,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         getSystemService(LauncherApps::class.java).unregisterCallback(cb)
         NotifService.onChange = null
+        io.shutdown()
         super.onDestroy()
     }
 
@@ -591,6 +607,7 @@ class MainActivity : Activity() {
             prefs.edit().putString("fotos_$pickId", list.joinToString("|")).apply()
             photoIdx[pickId] = 0
             photoBmps.remove(pickId)
+            photoViews[pickId]?.hideHint()
             muatFoto(pickId)
         } else if (requestCode == 3) {
             if (resultCode == RESULT_OK) konfigAw() else batalAw()
@@ -621,7 +638,6 @@ class MainActivity : Activity() {
         root.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220).start()
     }
 
-    // Blur isi layar (+ wallpaper kalau didukung). Mematikan blur selalu bekerja
     private fun blur(on: Boolean) {
         if (Build.VERSION.SDK_INT < 31) return
         val to = if (on) 24f else 0f
@@ -650,7 +666,6 @@ class MainActivity : Activity() {
         blurAnim = a
     }
 
-    // Popup utama selalu memburamkan latar; folder & notifikasi hanya kalau dinyalakan di pengaturan
     private fun cekBlur() {
         val popup = sheetBox != null && !sheetHidden
         val lain = folderPanel != null || notifPanel != null
@@ -774,7 +789,7 @@ class MainActivity : Activity() {
 
     // prune = sheet kosong otomatis dihapus (kecuali tinggal satu)
     private fun simpanTata(prune: Boolean = true) {
-        tata.normalize(kolom(), baris())
+        tata.normalize(kolom(), baris() * SUB)
         if (prune) {
             val cur = pager.halaman()
             var i = 0
@@ -849,7 +864,7 @@ class MainActivity : Activity() {
         return p
     }
 
-    // Ikon digambar sekali ke bitmap (bayangan + pinggiran kaca) supaya scroll ringan
+    // Ikon digambar sekali ke bitmap hardware (bayangan + pinggiran kaca): hemat heap & ringan
     private fun ikonBitmap(a: App, info: LauncherActivityInfo?, pack: Pack?, px: Int, dens: Int): Bitmap {
         var d: Drawable? = null
         if (pack != null && a.mine) {
@@ -958,7 +973,7 @@ class MainActivity : Activity() {
         return hasil
     }
 
-    // ---------- Susun tampilan ----------
+    // ---------- Susun tampilan (halaman dibangun malas) ----------
 
     private fun rebuild() {
         if (dragging) {
@@ -971,8 +986,9 @@ class MainActivity : Activity() {
 
         cols = kolom()
         rows = baris()
+        gr = rows * SUB
         labelsOn = prefs.getBoolean("labels", true)
-        tata.normalize(cols, rows)
+        tata.normalize(cols, gr)
         if (tata.pages.isEmpty()) tata.pages.add(ArrayList())
 
         gridPadX = dp(8)
@@ -980,53 +996,37 @@ class MainActivity : Activity() {
         cellW = (w - 2 * gridPadX) / cols
         dockIcon = max(dp(32), min(iconTarget(), cellW - dp(6)))
         val bottomH = dp(102) + dockIcon
-        cellH = (h - bottomH - 2 * gridPadY) / rows
+        subH = max(dp(10), (h - bottomH - 2 * gridPadY) / gr)
+        cellH = subH * SUB
         iconPx = max(dp(32), min(iconTarget(), cellH - (if (labelsOn) dp(26) else dp(6))))
 
         val oldW = pager.pageW
         val raw = if (oldW > 0) (pager.scrollX.toFloat() / oldW).roundToInt() else hal
         val keep = max(0, raw - pageShift)
         pageShift = 0
-        val old = HashMap<String, FloatArray>(posNew)
+        oldPos.clear()
+        oldPos.putAll(posNew)
         posNew.clear()
         cellViews.clear()
         pageSlots.clear()
         photoViews.clear()
+        photoPg.clear()
+        built.clear()
+        pageViews.clear()
         bersihReg(0)
 
         content.removeAllViews()
         for (p in 0 until tata.pages.size) {
-            val page = PageView(this)
-            val slots = tata.slotsOf(tata.pages[p], cols, rows)
+            val pv = PageView(this)
+            pageViews.add(pv)
+            val slots = tata.slotsOf(tata.pages[p], cols, gr)
             pageSlots[p] = slots
             for (s in slots) {
-                val v = buatItem(s)
-                val besar = s.item.type == Item.WIDGET || (s.item.type == Item.FOLDER && (s.spanC > 1 || s.spanR > 1))
-                val inset = if (besar) dp(4) else 0
-                val left = gridPadX + s.col * cellW
-                val top = gridPadY + s.row * cellH
-                val lp = FrameLayout.LayoutParams(s.spanC * cellW - 2 * inset, s.spanR * cellH - 2 * inset)
-                lp.leftMargin = left + inset
-                lp.topMargin = top + inset
-                page.addView(v, lp)
-                cellViews[s.item.id] = v
-                posNew[s.item.id] = floatArrayOf(p.toFloat(), left.toFloat(), top.toFloat())
-                val o = old[s.item.id]
-                if (o != null) {
-                    if (o[0] == p.toFloat() && (o[1] != left.toFloat() || o[2] != top.toFloat())) {
-                        v.translationX = o[1] - left
-                        v.translationY = o[2] - top
-                        v.animate().translationX(0f).translationY(0f).setDuration(340).setInterpolator(quint).start()
-                    }
-                } else if (old.isNotEmpty()) {
-                    v.scaleX = 0.5f
-                    v.scaleY = 0.5f
-                    v.alpha = 0f
-                    v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380)
-                        .setInterpolator(OvershootInterpolator(1.6f)).start()
-                }
+                posNew[s.item.id] = floatArrayOf(
+                    p.toFloat(), (gridPadX + s.col * cellW).toFloat(), (gridPadY + s.row * subH).toFloat()
+                )
             }
-            content.addView(page, LinearLayout.LayoutParams(w, MP))
+            content.addView(pv, LinearLayout.LayoutParams(w, MP))
         }
         content.addView(libPage, LinearLayout.LayoutParams(w, MP))
         pager.pageW = w
@@ -1043,6 +1043,13 @@ class MainActivity : Activity() {
 
         isiLibrary()
         hal = max(0, min(keep, tata.pages.size))
+        for (q in hal - 1..hal + 1) isiHalaman(q)
+        oldPos.clear()
+        // Buang bitmap foto milik widget yang tidak lagi ada di halaman aktif
+        for (k in photoBmps.keys.toList()) {
+            if (!photoViews.containsKey(k)) photoBmps.remove(k)?.recycle()
+        }
+        pruneAw()
         buatTitik(tata.pages.size + 1)
         if (hal > 0) pager.postDelayed({ pager.scrollTo(hal * w, 0) }, 60)
         pager.post {
@@ -1052,14 +1059,94 @@ class MainActivity : Activity() {
         if (rsItem != null) rsPos()
     }
 
-    private fun buatItem(s: Slot): View {
+    // Isi satu halaman dengan view. Hanya dipanggil untuk halaman aktif dan tetangganya
+    private fun isiHalaman(q: Int) {
+        if (q < 0 || q >= tata.pages.size || q >= pageViews.size || built.contains(q)) return
+        val page = pageViews[q]
+        val slots = pageSlots[q] ?: return
+        for (s in slots) {
+            val v = buatItem(s, q)
+            val besar = s.item.type == Item.WIDGET || (s.item.type == Item.FOLDER && (s.spanC > 1 || s.spanR > SUB))
+            val inset = if (besar) dp(4) else 0
+            val left = gridPadX + s.col * cellW
+            val top = gridPadY + s.row * subH
+            val lp = FrameLayout.LayoutParams(s.spanC * cellW - 2 * inset, s.spanR * subH - 2 * inset)
+            lp.leftMargin = left + inset
+            lp.topMargin = top + inset
+            page.addView(v, lp)
+            cellViews[s.item.id] = v
+            val o = oldPos[s.item.id]
+            if (o != null) {
+                if (o[0] == q.toFloat() && (o[1] != left.toFloat() || o[2] != top.toFloat())) {
+                    v.translationX = o[1] - left
+                    v.translationY = o[2] - top
+                    v.animate().translationX(0f).translationY(0f).setDuration(340).setInterpolator(quint).start()
+                }
+            } else if (oldPos.isNotEmpty()) {
+                v.scaleX = 0.5f
+                v.scaleY = 0.5f
+                v.alpha = 0f
+                v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380)
+                    .setInterpolator(OvershootInterpolator(1.6f)).start()
+            }
+        }
+        built.add(q)
+    }
+
+    // Kosongkan halaman yang jauh: view, bitmap foto, dan widget bawaan HP dilepas
+    private fun kosongHalaman(q: Int) {
+        if (q < 0 || q >= pageViews.size || !built.contains(q)) return
+        val ks = HashSet<String>()
+        if (q < tata.pages.size) {
+            for (x in tata.pages[q]) {
+                cellViews.remove(x.id)
+                photoViews.remove(x.id)
+                photoPg.remove(x.id)
+                photoBmps.remove(x.id)?.recycle()
+                if (x.type == Item.APP) ks.add(x.id)
+            }
+        }
+        selRegs.removeAll { it.grup == 0 && it.key in ks }
+        pageViews[q].removeAllViews()
+        built.remove(q)
+    }
+
+    private fun jadwalAtur(p: Int) {
+        // Tetangga dibangun segera, halaman jauh dibuang setelah gulir berhenti
+        pager.post { for (q in p - 1..p + 1) isiHalaman(q) }
+        frame.removeCallbacks(aturRun)
+        frame.postDelayed(aturRun, 400)
+    }
+
+    private fun buangJauh(center: Int) {
+        if (dragging) return
+        for (q in built.toList()) {
+            if (abs(q - center) > 1) kosongHalaman(q)
+        }
+        pruneAw()
+    }
+
+    // Simpan view widget bawaan HP hanya untuk halaman yang masih dibangun
+    private fun pruneAw() {
+        val keep = HashSet<Int>()
+        for (q in built) {
+            if (q < tata.pages.size) {
+                for (x in tata.pages[q]) {
+                    if (x.kind == "aw") keep.add(x.wid)
+                }
+            }
+        }
+        awCache.keys.retainAll(keep)
+    }
+
+    private fun buatItem(s: Slot, q: Int): View {
         val item = s.item
         if (item.type == Item.APP) {
             val a = appMap[item.id] ?: return View(this)
             return sel(a, iconPx, labelsOn, SRC_HOME, null)
         }
         if (item.type == Item.FOLDER) return buatFolder(s)
-        return buatWidget(s)
+        return buatWidget(s, q)
     }
 
     private fun label(t: String): TextView {
@@ -1143,19 +1230,19 @@ class MainActivity : Activity() {
     private fun buatFolder(s: Slot): View {
         val f = s.item
         val fs = FolderSizes.get(f.size)
-        val besar = s.spanC > 1 || s.spanR > 1
+        val besar = s.spanC > 1 || s.spanR > SUB
         val gc = if (besar) fs.gc else 3
-        val gr = if (besar) fs.gr else 3
+        val gri = if (besar) fs.gr else 3
         val v = LinearLayout(this)
         v.orientation = LinearLayout.VERTICAL
         v.gravity = Gravity.CENTER
-        val ic = FolderTileView(this, folderBitmaps(f, gc * gr), gc, gr, if (besar) 1 else 0)
+        val ic = FolderTileView(this, folderBitmaps(f, gc * gri), gc, gri, if (besar) 1 else 0)
         if (besar) ic.background = glass(GlassDrawable.LIGHT, 24)
         val tw: Int
         val th: Int
         if (besar) {
             tw = s.spanC * cellW - dp(10)
-            th = s.spanR * cellH - dp(10) - (if (labelsOn) dp(24) else 0)
+            th = s.spanR * subH - dp(10) - (if (labelsOn) dp(24) else 0)
         } else {
             tw = iconPx
             th = iconPx
@@ -1432,18 +1519,19 @@ class MainActivity : Activity() {
         else -> "Widget"
     }
 
+    // Ukuran (kolom, setengah-baris) item yang sedang digeser
     private fun spans(ref: Ref): IntArray {
         if (ref.src == SRC_PICKER) return spansKind(ref.key)
         val x = ref.item
-        if (ref.type == Item.APP || x == null) return intArrayOf(1, 1)
-        return intArrayOf(x.spanC(cols), x.spanR(rows))
+        if (ref.type == Item.APP || x == null) return intArrayOf(1, SUB)
+        return intArrayOf(x.spanC(cols), x.spanR(gr))
     }
 
     private fun spansKind(k: String): IntArray {
-        if (k == "clockbig") return intArrayOf(cols, 3)
-        if (k == "photo1") return intArrayOf(cols, 2)
+        if (k == "clockbig") return intArrayOf(cols, 6)
+        if (k == "photo1") return intArrayOf(cols, 3)
         if (k.startsWith("aw:")) return spansAw(awInfo(k.substring(3)))
-        return intArrayOf(min(2, cols), 2)
+        return intArrayOf(min(2, cols), 3)
     }
 
     private fun mulaiDrag(v: View, ref: Ref, rx: Float, ry: Float) {
@@ -1457,7 +1545,7 @@ class MainActivity : Activity() {
         if (ref.type == Item.WIDGET) {
             val sp = spans(ref)
             ghostW = (sp[0] * cellW * 0.7f).toInt()
-            ghostH = (sp[1] * cellH * 0.7f).toInt()
+            ghostH = (sp[1] * subH * 0.7f).toInt()
             val f = FrameLayout(this)
             f.background = glass(GlassDrawable.CLEAR, 22, 2f)
             val t = tv(if (ref.src == SRC_PICKER && ref.key.startsWith("aw:")) "Widget" else namaWidget(ref.item?.kind ?: ref.key), 14f, Color.WHITE, true)
@@ -1554,6 +1642,7 @@ class MainActivity : Activity() {
         }
     }
 
+    // Tentukan tujuan drop: dock, atau sel bebas (setengah baris) di halaman
     private fun hitTest(rx: Float, ry: Float): Drop {
         val ref = dragRef ?: return Drop(0)
         if (ref.type == Item.APP && dock.visibility == View.VISIBLE && dock.alpha > 0.5f) {
@@ -1576,7 +1665,7 @@ class MainActivity : Activity() {
         val ly = ry - pl[1]
         val sp = spans(ref)
         val sc = min(sp[0], cols)
-        val sr = min(sp[1], rows)
+        val sr = min(sp[1], gr)
         val items = tata.pages[p]
         val ign: Item? = if (ref.src == SRC_PICKER) {
             null
@@ -1587,24 +1676,25 @@ class MainActivity : Activity() {
         }
         val c: Int
         val r: Int
-        if (sc == 1 && sr == 1) {
+        if (sc == 1 && sr == SUB) {
             c = floor((lx - gridPadX) / cellW).toInt().coerceIn(0, cols - 1)
-            r = floor((ly - gridPadY) / cellH).toInt().coerceIn(0, rows - 1)
+            val sub = floor((ly - gridPadY) / subH).toInt().coerceIn(0, gr - 1)
+            r = Math.round((ly - gridPadY) / subH.toFloat() - sr / 2f).coerceIn(0, gr - sr)
             val occ = items.firstOrNull { o ->
-                o !== ign && o.col >= 0 && c >= o.col && c < o.col + o.spanC(cols) && r >= o.row && r < o.row + o.spanR(rows)
+                o !== ign && o.col >= 0 && c >= o.col && c < o.col + o.spanC(cols) && sub >= o.row && sub < o.row + o.spanR(gr)
             }
             if (occ != null && ref.type == Item.APP && (occ.type == Item.APP || occ.type == Item.FOLDER)) {
                 val fx = (lx - gridPadX - occ.col * cellW) / (occ.spanC(cols) * cellW).toFloat()
-                val fy = (ly - gridPadY - occ.row * cellH) / (occ.spanR(rows) * cellH).toFloat()
+                val fy = (ly - gridPadY - occ.row * subH) / (occ.spanR(gr) * subH).toFloat()
                 val sama = occ.type == Item.APP && occ.id == ref.key
                 if (!sama && fx in 0.2f..0.8f && fy in 0.12f..0.82f) return Drop(1, p, occ, true, 0, c, r)
             }
         } else {
             c = Math.round((lx - gridPadX) / cellW - sc / 2f).coerceIn(0, cols - sc)
-            r = Math.round((ly - gridPadY) / cellH - sr / 2f).coerceIn(0, rows - sr)
+            r = Math.round((ly - gridPadY) / subH.toFloat() - sr / 2f).coerceIn(0, gr - sr)
         }
-        if (tata.free(items, cols, rows, c, r, sc, sr, ign)) return Drop(1, p, null, false, 0, c, r)
-        val n = tata.nearest(items, cols, rows, c, r, sc, sr, ign) ?: return Drop(-1)
+        if (tata.free(items, cols, gr, c, r, sc, sr, ign)) return Drop(1, p, null, false, 0, c, r)
+        val n = tata.nearest(items, cols, gr, c, r, sc, sr, ign) ?: return Drop(-1)
         return Drop(1, p, null, false, 0, n[0], n[1])
     }
 
@@ -1642,13 +1732,13 @@ class MainActivity : Activity() {
                 w.kind = k
                 if (k == "clockbig") {
                     w.sc = -1
-                    w.sr = 3
+                    w.sr = 6
                 } else if (k == "photo1") {
                     w.sc = -1
-                    w.sr = 2
+                    w.sr = 3
                 } else {
                     w.sc = 2
-                    w.sr = 2
+                    w.sr = 3
                 }
                 page.add(w)
             } else if (ref.type == Item.WIDGET || ref.type == Item.FOLDER) {
@@ -2278,7 +2368,6 @@ class MainActivity : Activity() {
         return v
     }
 
-    // Popup melayang berlapis kaca; latar di belakangnya diburamkan
     private fun bukaSheet(content: View) {
         val lama = sheetBox
         if (lama != null) {
@@ -2323,7 +2412,6 @@ class MainActivity : Activity() {
         })
     }
 
-    // Sembunyikan popup saat menyeret widget (view tetap ada supaya sentuhan tidak terputus)
     private fun sembunyiSheet() {
         val box = sheetBox ?: return
         sheetScrim?.let { overlay.removeView(it) }
@@ -2442,10 +2530,6 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("labels", it).apply()
             rebuild()
         })
-        box.addView(kartuSwitch("Tampilkan nama widget kecil", prefs.getBoolean("wlabels", true)) {
-            prefs.edit().putBoolean("wlabels", it).apply()
-            rebuild()
-        })
         box.addView(kartuSwitch("Efek kaca pada ikon", prefs.getBoolean("glass", true)) {
             prefs.edit().putBoolean("glass", it).apply()
             refresh()
@@ -2494,8 +2578,12 @@ class MainActivity : Activity() {
     private fun tambahHalamanLive() {
         tata.pages.add(ArrayList())
         prefs.edit().putString("tata", tata.toJson()).apply()
-        content.addView(PageView(this), content.childCount - 1, LinearLayout.LayoutParams(pager.pageW, MP))
-        pageSlots[tata.pages.size - 1] = emptyList()
+        val pv = PageView(this)
+        val idx = tata.pages.size - 1
+        pageViews.add(pv)
+        built.add(idx)
+        content.addView(pv, content.childCount - 1, LinearLayout.LayoutParams(pager.pageW, MP))
+        pageSlots[idx] = emptyList()
         buatTitik(tata.pages.size + 1)
         pager.efek()
     }
@@ -2517,7 +2605,7 @@ class MainActivity : Activity() {
         else -> PhotoWidget(this, dp(r).toFloat())
     }
 
-    // Pasang sentuhan widget: view dibuat "clickable" supaya tahan lama tidak ikut membuka popup layar kosong
+    // Widget dibuat clickable supaya tahan lama tidak ikut membuka popup layar kosong
     private fun pasangW(v: View, w: Item, klik: (() -> Unit)?) {
         v.setOnTouchListener(CellTouch(Ref(Item.WIDGET, w.id, SRC_HOME, w, null)))
         v.setOnClickListener {
@@ -2529,57 +2617,46 @@ class MainActivity : Activity() {
         }
     }
 
-    // Widget kecil: ubin persegi (tidak lonjong) + nama di bawah yang bisa disembunyikan
-    private fun buatWidget(s: Slot): View {
+    // Widget mengisi penuh slotnya (tanpa nama); jam/baterai/foto kecil = 2 kolom x 1,5 baris
+    private fun buatWidget(s: Slot, q: Int): View {
         val w = s.item
         val wpx = s.spanC * cellW - dp(8)
-        val hpx = s.spanR * cellH - dp(8)
+        val hpx = s.spanR * subH - dp(8)
         if (w.kind == "aw") return viewAw(w, wpx, hpx)
-        val kecil = w.kind == "clock" || w.kind == "battery" || w.kind == "photo2"
-        val lab = kecil && prefs.getBoolean("wlabels", true)
-        var tw = wpx
-        var th = hpx - (if (lab) dp(26) else 0)
-        if (kecil && s.spanC == s.spanR) {
-            val side = min(wpx, th)
-            tw = side
-            th = side
-        }
-        val foto = w.kind.startsWith("photo")
-        val klik: (() -> Unit)? = if (foto) ({ pilihFoto(w.id) }) else null
-        val tile: View
-        if (foto) {
+        val v: View
+        if (w.kind.startsWith("photo")) {
             val pw = PhotoWidget(this, dp(26).toFloat())
             photoViews[w.id] = pw
-            photoSz[w.id] = intArrayOf(tw, th)
-            pw.tampil(photoBmps[w.id], false)
-            if (photoBmps[w.id] == null) muatFoto(w.id)
-            tile = pw
+            photoPg[w.id] = q
+            photoSz[w.id] = intArrayOf(wpx, hpx)
+            val b = photoBmps[w.id]
+            if (b != null) {
+                pw.tampil(b, false)
+            } else if (fotoList(w.id).isEmpty()) {
+                pw.tampil(null, false)
+            } else {
+                pw.hideHint()
+                muatFoto(w.id)
+            }
+            v = pw
+            pasangW(v, w) { pilihFoto(w.id) }
         } else {
-            tile = viewWidget(w.kind, 26)
+            v = viewWidget(w.kind, 26)
+            pasangW(v, w, null)
         }
-        pasangW(tile, w, klik)
-        if (!kecil) return tile
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        col.gravity = Gravity.CENTER
-        col.addView(tile, LinearLayout.LayoutParams(tw, max(th, dp(40))))
-        if (lab) {
-            val lp = LinearLayout.LayoutParams(MP, WC)
-            lp.topMargin = dp(4)
-            col.addView(label(namaWidget(w.kind)), lp)
-        }
-        pasangW(col, w, klik)
-        return col
+        return v
     }
 
     private fun hapusWidget(w: Item) {
         for (pg in tata.pages) pg.remove(w)
         if (w.kind == "aw" && w.wid >= 0) {
+            awCache.remove(w.wid)
             try {
                 awHost.deleteAppWidgetId(w.wid)
             } catch (e: Exception) {
             }
         }
+        photoBmps.remove(w.id)?.recycle()
         prefs.edit().remove("fotos_" + w.id).apply()
         simpanTata()
         rebuild()
@@ -2663,13 +2740,14 @@ class MainActivity : Activity() {
         }
 
     private fun spansAw(info: AppWidgetProviderInfo?): IntArray {
-        if (info == null || cellW <= 0 || cellH <= 0) return intArrayOf(2, 2)
+        if (info == null || cellW <= 0 || subH <= 0) return intArrayOf(2, 3)
         return intArrayOf(
             ceil(info.minWidth / cellW.toFloat()).toInt().coerceIn(1, cols),
-            ceil(info.minHeight / cellH.toFloat()).toInt().coerceIn(1, rows)
+            ceil(info.minHeight / subH.toFloat()).toInt().coerceIn(1, gr)
         )
     }
 
+    // View widget bawaan HP dipakai ulang antar-rebuild supaya tidak membuat ulang (hemat RAM & CPU)
     private fun viewAw(item: Item, wpx: Int, hpx: Int): View {
         val info = awm.getAppWidgetInfo(item.wid)
         if (info == null) {
@@ -2679,7 +2757,8 @@ class MainActivity : Activity() {
             pasangW(t, item, null)
             return t
         }
-        val hv = awHost.createView(this, item.wid, info)
+        val hv = awCache.getOrPut(item.wid) { awHost.createView(this, item.wid, info) }
+        (hv.parent as? ViewGroup)?.removeView(hv)
         val dn = resources.displayMetrics.density
         val wd = (wpx / dn).toInt()
         val hd = (hpx / dn).toInt()
@@ -2755,7 +2834,7 @@ class MainActivity : Activity() {
         pendInfo = null
     }
 
-    // ---------- Atur ukuran widget: geser titik di sekeliling widget ----------
+    // ---------- Atur ukuran widget: geser titik di sekeliling widget (langkah setengah baris) ----------
 
     private fun mulaiResize(item: Item) {
         selesaiResize()
@@ -2766,7 +2845,7 @@ class MainActivity : Activity() {
         rsC = item.col
         rsR = item.row
         rsSc = item.spanC(cols)
-        rsSr = item.spanR(rows)
+        rsSr = item.spanR(gr)
         val layer = View(this)
         layer.setOnTouchListener { _, e ->
             resizeTouch(e)
@@ -2808,9 +2887,9 @@ class MainActivity : Activity() {
         val ox = tmp[0] - frameX
         val oy = tmp[1] - frameY
         val l = ox + gridPadX + rsC * cellW + dp(4)
-        val t = oy + gridPadY + rsR * cellH + dp(4)
+        val t = oy + gridPadY + rsR * subH + dp(4)
         val w = rsSc * cellW - dp(8)
-        val h = rsSr * cellH - dp(8)
+        val h = rsSr * subH - dp(8)
         val lp = fr.layoutParams as FrameLayout.LayoutParams
         lp.width = w
         lp.height = h
@@ -2853,7 +2932,7 @@ class MainActivity : Activity() {
                 if (rsHandle >= 0) {
                     pager.getLocationOnScreen(tmp)
                     val gx = Math.round((x - tmp[0] - gridPadX) / cellW.toFloat())
-                    val gy = Math.round((y - tmp[1] - gridPadY) / cellH.toFloat())
+                    val gy = Math.round((y - tmp[1] - gridPadY) / subH.toFloat())
                     var c = rsC
                     var r = rsR
                     var sc = rsSc
@@ -2870,9 +2949,9 @@ class MainActivity : Activity() {
                             sr = rsR + rsSr - nr
                             r = nr
                         }
-                        else -> sr = (gy - rsR).coerceIn(1, rows - rsR)
+                        else -> sr = (gy - rsR).coerceIn(1, gr - rsR)
                     }
-                    if (tata.free(tata.pages[rsPage], cols, rows, c, r, sc, sr, it0)) {
+                    if (tata.free(tata.pages[rsPage], cols, gr, c, r, sc, sr, it0)) {
                         rsC = c
                         rsR = r
                         rsSc = sc
@@ -2888,6 +2967,7 @@ class MainActivity : Activity() {
                     it0.row = rsR
                     it0.sc = rsSc
                     it0.sr = rsSr
+                    photoBmps.remove(it0.id)?.recycle()
                     simpanTata()
                     rebuild()
                 }
@@ -2906,7 +2986,7 @@ class MainActivity : Activity() {
         rsHandle = -1
     }
 
-    // ---------- Widget foto ----------
+    // ---------- Widget foto (satu thread latar, bitmap pas ukuran widget) ----------
 
     private fun fotoList(id: String): List<Uri> =
         (prefs.getString("fotos_$id", "") ?: "").split("|").filter { it.isNotEmpty() }.map { Uri.parse(it) }
@@ -2929,35 +3009,29 @@ class MainActivity : Activity() {
     private fun muatFoto(id: String) {
         val l = fotoList(id)
         if (l.isEmpty()) {
-            photoBmps.remove(id)
+            photoBmps.remove(id)?.recycle()
             photoViews[id]?.tampil(null, false)
             return
         }
         val u = l[(photoIdx[id] ?: 0) % l.size]
         val sz = photoSz[id] ?: intArrayOf(400, 400)
-        Thread {
+        io.execute {
             val b = dekode(u, max(sz[0], 200), max(sz[1], 200))
             runOnUiThread {
-                if (b != null) {
+                val pv = photoViews[id]
+                if (b != null && pv != null) {
                     photoBmps[id] = b
-                    photoViews[id]?.tampil(b, true)
+                    pv.tampil(b, true)
+                } else {
+                    b?.recycle()
                 }
             }
-        }.start()
+        }
     }
 
+    // Decode hemat memori: diperkecil sampai pas ukuran widget (cover), RGB_565, putar sesuai EXIF
     private fun dekode(u: Uri, w: Int, h: Int): Bitmap? {
         return try {
-            val o = BitmapFactory.Options()
-            o.inJustDecodeBounds = true
-            contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o) }
-            var s = 1
-            while (o.outWidth / (s * 2) >= w && o.outHeight / (s * 2) >= h) s *= 2
-            val o2 = BitmapFactory.Options()
-            o2.inSampleSize = s
-            o2.inPreferredConfig = Bitmap.Config.RGB_565
-            val b = contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o2) }
-                ?: return null
             var deg = 0
             try {
                 contentResolver.openInputStream(u)?.use { st ->
@@ -2970,13 +3044,34 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
             }
-            if (deg == 0) {
-                b
-            } else {
+            val tw = if (deg == 90 || deg == 270) h else w
+            val th = if (deg == 90 || deg == 270) w else h
+            val o = BitmapFactory.Options()
+            o.inJustDecodeBounds = true
+            contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o) }
+            var s = 1
+            while (o.outWidth / (s * 2) >= tw && o.outHeight / (s * 2) >= th) s *= 2
+            val o2 = BitmapFactory.Options()
+            o2.inSampleSize = s
+            o2.inPreferredConfig = Bitmap.Config.RGB_565
+            var b = contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                ?: return null
+            val sc = max(tw / b.width.toFloat(), th / b.height.toFloat())
+            if (sc < 0.92f) {
+                val nb = Bitmap.createScaledBitmap(
+                    b, max(1, (b.width * sc).toInt()), max(1, (b.height * sc).toInt()), true
+                )
+                if (nb !== b) b.recycle()
+                b = nb
+            }
+            if (deg != 0) {
                 val mx = Matrix()
                 mx.postRotate(deg.toFloat())
-                Bitmap.createBitmap(b, 0, 0, b.width, b.height, mx, true)
+                val rb = Bitmap.createBitmap(b, 0, 0, b.width, b.height, mx, true)
+                if (rb !== b) b.recycle()
+                b = rb
             }
+            b
         } catch (e: Exception) {
             null
         }
