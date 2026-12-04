@@ -11,6 +11,7 @@
         android:label="LauncherZenn"
         android:theme="@style/Tema">
 
+        <!-- configChanges lengkap: perubahan DPI/ukuran font sistem tidak mengganggu launcher -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -18,7 +19,7 @@
             android:stateNotNeeded="true"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustNothing"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden|density|fontScale|uiMode|screenLayout|smallestScreenSize|locale|layoutDirection">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -32,7 +33,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Pembaca notifikasi untuk pusat notifikasi -->
         <service
             android:name=".NotifService"
             android:exported="true"
