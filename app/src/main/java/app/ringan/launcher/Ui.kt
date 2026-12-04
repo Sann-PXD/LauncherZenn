@@ -33,6 +33,7 @@ class GlassDrawable(private val rad: Float, private val style: Int, private val 
         const val DARK = 1
         const val WIDGET = 2
         const val RIM = 3
+        const val CLEAR = 4   // sangat bening, wallpaper tembus
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -59,18 +60,22 @@ class GlassDrawable(private val rad: Float, private val style: Int, private val 
         val cl = Shader.TileMode.CLAMP
         fill.shader = when (style) {
             LIGHT -> LinearGradient(0f, t, 0f, bt, Ui.w(70), Ui.w(22), cl)
+            CLEAR -> LinearGradient(0f, t, 0f, bt, Ui.w(46), Ui.w(12), cl)
             DARK -> LinearGradient(0f, t, 0f, bt, Color.argb(150, 40, 40, 46), Color.argb(130, 14, 14, 16), cl)
             WIDGET -> LinearGradient(r.left, t, r.right, bt, Color.argb(255, 24, 24, 26), Color.argb(255, 6, 6, 7), cl)
             else -> null
         }
-        hi.shader = LinearGradient(0f, t, 0f, t + r.height() * 0.5f, Ui.w(if (style == WIDGET) 24 else 52), Ui.w(0), cl)
+        hi.shader = LinearGradient(
+            0f, t, 0f, t + r.height() * 0.5f,
+            Ui.w(if (style == WIDGET) 24 else if (style == CLEAR) 64 else 52), Ui.w(0), cl
+        )
         val cs = if (style == WIDGET) {
             intArrayOf(
                 Color.argb(255, 196, 196, 200), Color.argb(255, 92, 92, 96),
                 Color.argb(255, 92, 92, 96), Color.argb(255, 172, 172, 176)
             )
         } else {
-            intArrayOf(Ui.w(235), Ui.w(36), Ui.w(36), Ui.w(170))
+            intArrayOf(Ui.w(240), Ui.w(40), Ui.w(40), Ui.w(180))
         }
         edge.shader = LinearGradient(r.left, t, r.right, bt, cs, floatArrayOf(0f, 0.38f, 0.62f, 1f), cl)
     }
