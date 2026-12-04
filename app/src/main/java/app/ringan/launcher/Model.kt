@@ -5,7 +5,10 @@ import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 
-// Ukuran folder: sel yang dipakai (sc x sr) dan isi ikon (gc x gr)
+// Grid vertikal memakai setengah baris (SUB) supaya widget bisa setinggi 1,5 baris
+const val SUB = 2
+
+// Ukuran folder: sel yang dipakai (sc x sr, dalam baris penuh) dan isi ikon (gc x gr)
 class FolderSize(val id: String, val sc: Int, val sr: Int, val gc: Int, val gr: Int, val label: String)
 
 object FolderSizes {
@@ -20,7 +23,7 @@ object FolderSizes {
     fun get(id: String): FolderSize = all.firstOrNull { it.id == id } ?: all[0]
 }
 
-// Isi halaman: app, folder, atau widget. col/row = posisi bebas di grid
+// Isi halaman: app, folder, atau widget. col/row = posisi bebas (row dalam setengah baris)
 class Item(val type: Int, val id: String) {
     var name = ""
     var keys = ArrayList<String>()
@@ -30,7 +33,7 @@ class Item(val type: Int, val id: String) {
     var row = -1
     var kind = ""               // jenis widget
     var sc = 1                  // lebar widget (sel), -1 = selebar layar
-    var sr = 1
+    var sr = 1                  // tinggi widget dalam setengah baris
     var wid = -1                // id widget bawaan HP
 
     fun spanC(cols: Int): Int = when (type) {
@@ -39,10 +42,11 @@ class Item(val type: Int, val id: String) {
         else -> 1
     }
 
-    fun spanR(rows: Int): Int = when (type) {
-        WIDGET -> min(max(sr, 1), rows)
-        FOLDER -> min(FolderSizes.get(size).sr, rows)
-        else -> 1
+    // gr = jumlah setengah-baris di halaman
+    fun spanR(gr: Int): Int = when (type) {
+        WIDGET -> min(max(sr, 1), gr)
+        FOLDER -> min(FolderSizes.get(size).sr * SUB, gr)
+        else -> SUB
     }
 
     fun addApp(key: String) {
@@ -103,23 +107,23 @@ class Tata {
     var dock: MutableList<String> = ArrayList()
     var removed: MutableSet<String> = HashSet()
 
-    // Apakah kotak (c,r,sc,sr) kosong? ign = item yang diabaikan (yang sedang dipindah)
-    fun free(items: List<Item>, cols: Int, rows: Int, c: Int, r: Int, sc: Int, sr: Int, ign: Item?): Boolean {
-        if (c < 0 || r < 0 || c + sc > cols || r + sr > rows) return false
+    // Apakah kotak (c,r,sc,sr) kosong? gr = jumlah setengah-baris; ign = item yang diabaikan
+    fun free(items: List<Item>, cols: Int, gr: Int, c: Int, r: Int, sc: Int, sr: Int, ign: Item?): Boolean {
+        if (c < 0 || r < 0 || c + sc > cols || r + sr > gr) return false
         for (o in items) {
             if (o === ign || o.col < 0) continue
-            if (c < o.col + o.spanC(cols) && o.col < c + sc && r < o.row + o.spanR(rows) && o.row < r + sr) return false
+            if (c < o.col + o.spanC(cols) && o.col < c + sc && r < o.row + o.spanR(gr) && o.row < r + sr) return false
         }
         return true
     }
 
     // Tempat kosong terdekat dari (c,r)
-    fun nearest(items: List<Item>, cols: Int, rows: Int, c: Int, r: Int, sc: Int, sr: Int, ign: Item?): IntArray? {
+    fun nearest(items: List<Item>, cols: Int, gr: Int, c: Int, r: Int, sc: Int, sr: Int, ign: Item?): IntArray? {
         var best: IntArray? = null
         var bd = Int.MAX_VALUE
-        for (rr in 0..rows - sr) {
+        for (rr in 0..gr - sr) {
             for (cc in 0..cols - sc) {
-                if (free(items, cols, rows, cc, rr, sc, sr, ign)) {
+                if (free(items, cols, gr, cc, rr, sc, sr, ign)) {
                     val d = (cc - c) * (cc - c) + (rr - r) * (rr - r)
                     if (d < bd) {
                         bd = d
@@ -132,22 +136,22 @@ class Tata {
     }
 
     // Rapikan satu halaman: posisi tersimpan dipertahankan, yang bentrok/belum punya posisi diisi ke tempat kosong pertama
-    fun fit(items: MutableList<Item>, cols: Int, rows: Int): List<Item> {
+    fun fit(items: MutableList<Item>, cols: Int, gr: Int): List<Item> {
         val ok = ArrayList<Item>()
         val pending = ArrayList<Item>()
         for (x in items) {
-            if (x.col >= 0 && free(ok, cols, rows, x.col, x.row, x.spanC(cols), x.spanR(rows), null)) ok.add(x) else pending.add(x)
+            if (x.col >= 0 && free(ok, cols, gr, x.col, x.row, x.spanC(cols), x.spanR(gr), null)) ok.add(x) else pending.add(x)
         }
         val over = ArrayList<Item>()
         for (x in pending) {
             val sc = x.spanC(cols)
-            val sr = x.spanR(rows)
+            val sr = x.spanR(gr)
             var placed = false
             var r = 0
-            while (!placed && r + sr <= rows) {
+            while (!placed && r + sr <= gr) {
                 var c = 0
                 while (!placed && c + sc <= cols) {
-                    if (free(ok, cols, rows, c, r, sc, sr, null)) {
+                    if (free(ok, cols, gr, c, r, sc, sr, null)) {
                         x.col = c
                         x.row = r
                         ok.add(x)
@@ -165,10 +169,10 @@ class Tata {
     }
 
     // Yang tidak muat di satu halaman dipindah ke halaman berikutnya
-    fun normalize(cols: Int, rows: Int) {
+    fun normalize(cols: Int, gr: Int) {
         var p = 0
         while (p < pages.size) {
-            val over = fit(pages[p], cols, rows)
+            val over = fit(pages[p], cols, gr)
             if (over.isNotEmpty()) {
                 if (p + 1 >= pages.size) pages.add(ArrayList())
                 for (o in over) o.col = -1
@@ -178,8 +182,8 @@ class Tata {
         }
     }
 
-    fun slotsOf(items: List<Item>, cols: Int, rows: Int): List<Slot> =
-        items.filter { it.col >= 0 }.map { Slot(it, it.col, it.row, it.spanC(cols), it.spanR(rows)) }
+    fun slotsOf(items: List<Item>, cols: Int, gr: Int): List<Slot> =
+        items.filter { it.col >= 0 }.map { Slot(it, it.col, it.row, it.spanC(cols), it.spanR(gr)) }
 
     fun placedKeys(): Set<String> {
         val s = HashSet<String>()
@@ -245,6 +249,7 @@ class Tata {
 
     fun toJson(): String {
         val o = JSONObject()
+        o.put("v", 2)
         val pa = JSONArray()
         for (pg in pages) {
             val arr = JSONArray()
@@ -281,9 +286,32 @@ class Tata {
     }
 
     companion object {
+        // Data lama (baris penuh) diubah ke setengah baris. Halaman bernuansa widget disusun ulang rapat
+        private fun migrasi(pg: MutableList<Item>) {
+            val adaW = pg.any { it.type == Item.WIDGET }
+            for (x in pg) {
+                if (x.type == Item.WIDGET) {
+                    x.sr = if (x.kind == "clockbig" || x.kind == "aw") x.sr * SUB else 3
+                }
+                if (adaW) {
+                    x.col = -1
+                    x.row = -1
+                } else if (x.row >= 0) {
+                    x.row = x.row * SUB
+                }
+            }
+            if (adaW) {
+                pg.sortWith(compareBy<Item>(
+                    { if (it.type == Item.WIDGET) 0 else if (it.type == Item.FOLDER) 1 else 2 },
+                    { -((if (it.sc < 0) 8 else it.sc) * it.sr) }
+                ))
+            }
+        }
+
         fun fromJson(s: String): Tata? {
             try {
                 val o = JSONObject(s)
+                val ver = o.optInt("v", 1)
                 val t = Tata()
                 val pa = o.getJSONArray("pages")
                 for (i in 0 until pa.length()) {
@@ -309,7 +337,6 @@ class Tata {
                             for (x in 0 until f.length()) item.fp.add(f.getInt(x))
                         }
                         item.fixFp()
-                        // Widget lama (versi sebelumnya) = foto lebar
                         if (item.type == Item.WIDGET && item.kind.isEmpty()) {
                             item.kind = "photo1"
                             item.sc = -1
@@ -317,6 +344,7 @@ class Tata {
                         }
                         pg.add(item)
                     }
+                    if (ver < 2) migrasi(pg)
                     t.pages.add(pg)
                 }
                 val d = o.optJSONArray("dock")
