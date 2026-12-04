@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.AccelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -77,7 +78,7 @@ class NotifPanel(
         clear.gravity = Gravity.CENTER
         clear.setPadding(dp(20), 0, dp(20), 0)
         clear.background = GlassDrawable(dp(18).toFloat(), GlassDrawable.LIGHT, dp(1) * 1.3f)
-        clear.setOnClickListener { NotifService.inst?.cancelAllNotifications() }
+        clear.setOnClickListener { hapusSemua() }
         val handle = View(ctx)
         handle.background = Ui.rounded(Ui.w(130), dp(2).toFloat())
         bottom.orientation = LinearLayout.VERTICAL
@@ -143,6 +144,35 @@ class NotifPanel(
         return if (m < 1) "sekarang" else if (m < 60) "$m mnt" else if (m < 1440) "${m / 60} j" else "${m / 1440} h"
     }
 
+    // Hapus semua: kartu keluar satu per satu dari atas ke bawah, lalu notifikasi dihapus
+    private fun hapusSemua() {
+        val svc = NotifService.inst ?: return
+        val n = list.childCount
+        if (n == 0) return
+        clear.isEnabled = false
+        clear.animate().alpha(0f).setDuration(200).start()
+        for (i in 0 until n) {
+            val v = list.getChildAt(i)
+            val last = i == n - 1
+            val arah = if (i % 2 == 0) width.toFloat() else -width.toFloat()
+            v.animate()
+                .translationX(arah)
+                .alpha(0f)
+                .setStartDelay(i * 80L)
+                .setDuration(300)
+                .setInterpolator(AccelerateInterpolator(1.4f))
+                .withEndAction {
+                    if (last) {
+                        svc.cancelAllNotifications()
+                        clear.isEnabled = true
+                        clear.alpha = 1f
+                        refresh()
+                    }
+                }
+                .start()
+        }
+    }
+
     // Muat ulang daftar notifikasi (dipanggil saat ada perubahan realtime)
     fun refresh() {
         list.removeAllViews()
@@ -177,7 +207,9 @@ class NotifPanel(
             val t = tv("Tidak ada notifikasi", 15f, Ui.w(170), false)
             t.gravity = Gravity.CENTER
             t.setPadding(0, dp(40), 0, 0)
+            t.alpha = 0f
             list.addView(t, LinearLayout.LayoutParams(mp, wc))
+            t.animate().alpha(1f).setDuration(300).start()
         }
         for (n in l) list.addView(card(n, svc), LinearLayout.LayoutParams(mp, wc).also { it.bottomMargin = dp(8) })
     }
