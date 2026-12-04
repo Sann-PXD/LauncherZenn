@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -20,7 +21,7 @@ class PageView(ctx: Context) : FrameLayout(ctx) {
     override fun hasOverlappingRendering(): Boolean = false
 }
 
-// Pager geser dengan snap halus dan efek zoom-out tipis saat pindah halaman
+// Pager geser: snap halus, efek zoom-out + miring 3D + redup yang jelas terlihat
 class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     var pageW = 0
     var onPage: ((Int) -> Unit)? = null
@@ -30,16 +31,18 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     private var flung = false
     private var lastPage = -1
     private var anim: ValueAnimator? = null
-
-    // Kurva easeOutQuint: awal cepat, akhir sangat lembut
+    private var layered = false
+    private val dens = ctx.resources.displayMetrics.density
     private val ease = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+    // Layer GPU hanya aktif saat menggulir supaya gerakan sangat ringan
+    private val idle = Runnable { layers(View.LAYER_TYPE_NONE) }
 
     private val det = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(e: MotionEvent) {
             onLong?.invoke()
         }
 
-        // Geser ke bawah di area kosong = buka pencarian
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             if (e1 != null && vy > 900f && abs(vy) > abs(vx) * 1.5f && e2.y - e1.y > 140f) {
                 onSwipeDown?.invoke()
@@ -56,10 +59,16 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
 
     private fun jumlah(): Int = (getChildAt(0) as? ViewGroup)?.childCount ?: 0
 
+    private fun layers(t: Int) {
+        val c = getChildAt(0) as? ViewGroup ?: return
+        for (i in 0 until c.childCount) c.getChildAt(i).setLayerType(t, null)
+        layered = t != View.LAYER_TYPE_NONE
+    }
+
     fun halaman(): Int = if (pageW > 0) (scrollX.toFloat() / pageW).roundToInt() else 0
 
     // Pindah ke halaman dengan animasi easeOutQuint
-    fun go(page: Int, durasi: Long = 400L) {
+    fun go(page: Int, durasi: Long = 420L) {
         if (pageW <= 0) return
         val maxPage = max(0, jumlah() - 1)
         val x = page.coerceIn(0, maxPage) * pageW
@@ -73,17 +82,24 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
         anim = a
     }
 
-    // Zoom-out tipis + redup untuk halaman yang menjauh dari tengah
+    // Zoom-out dalam + miring 3D + redup untuk halaman yang menjauh dari tengah
     fun efek() {
         val c = getChildAt(0) as? ViewGroup ?: return
         if (pageW <= 0) return
         for (i in 0 until c.childCount) {
             val v = c.getChildAt(i)
-            val a = min(1f, abs((scrollX - i * pageW).toFloat() / pageW))
-            val s = 1f - 0.1f * a
+            val o = ((scrollX - i * pageW).toFloat() / pageW).coerceIn(-1f, 1f)
+            val e = abs(o)
+            val sm = e * e * (3f - 2f * e)
+            val s = 1f - 0.22f * sm
+            v.cameraDistance = 12000f * dens
+            v.pivotX = v.width / 2f
+            v.pivotY = v.height / 2f
+            v.rotationY = -o * 16f
             v.scaleX = s
             v.scaleY = s
-            v.alpha = 1f - 0.55f * a
+            v.alpha = 1f - 0.72f * sm
+            v.translationX = o * pageW * 0.07f
         }
     }
 
@@ -107,7 +123,6 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
         return r
     }
 
-    // Fling tidak meluncur bebas, langsung snap ke halaman tujuan
     override fun fling(velocityX: Int) {
         flung = true
         snap(velocityX)
@@ -126,6 +141,9 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
+        if (!layered) layers(View.LAYER_TYPE_HARDWARE)
+        removeCallbacks(idle)
+        postDelayed(idle, 160)
         efek()
         onScroll?.invoke(l)
         if (pageW > 0) {
