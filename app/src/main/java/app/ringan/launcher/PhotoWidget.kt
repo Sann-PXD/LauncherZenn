@@ -39,6 +39,11 @@ class PhotoWidget(ctx: Context, private val radius: Float) : FrameLayout(ctx) {
         foreground = GlassDrawable(radius, GlassDrawable.RIM, 2.2f * ctx.resources.displayMetrics.density)
     }
 
+    // Sembunyikan teks petunjuk saat foto sedang dimuat
+    fun hideHint() {
+        hint.visibility = View.GONE
+    }
+
     fun tampil(b: Bitmap?, animasi: Boolean) {
         hint.visibility = if (b == null) View.VISIBLE else View.GONE
         if (!animasi || b == null) {
