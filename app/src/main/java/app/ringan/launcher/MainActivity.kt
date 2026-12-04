@@ -10,6 +10,7 @@ import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
@@ -17,6 +18,7 @@ import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.*
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -133,6 +135,7 @@ class MainActivity : Activity() {
     private var bitmaps: Map<String, Bitmap> = emptyMap()
 
     private var hal = 0
+    private var pageShift = 0
     private var topInset = 0
     private var navInset = 0
     private var frameX = 0
@@ -202,6 +205,7 @@ class MainActivity : Activity() {
     // Blur latar (Android 12+)
     private var blurAnim: ValueAnimator? = null
     private var blurNow = 0f
+    private var blurTo = 0f
 
     // Widget
     private val photoViews = HashMap<String, PhotoWidget>()
@@ -279,6 +283,12 @@ class MainActivity : Activity() {
 
     private fun baris() = prefs.getInt("rows", 6).coerceIn(4, 8)
 
+    // Ukuran ikon dari persen lebar sel (100% = selebar sel), tidak tergantung DPI sistem
+    private fun iconTarget(): Int {
+        val cw = (resources.displayMetrics.widthPixels - 2 * dp(8)) / kolom()
+        return max(dp(32), cw * prefs.getInt("sizep", 68).coerceIn(40, 100) / 100 - dp(2))
+    }
+
     private fun glass(style: Int, r: Int, rim: Float = 1.3f) = GlassDrawable(dp(r).toFloat(), style, dp(1) * rim)
 
     private fun tv(t: String, sp: Float, color: Int = Color.WHITE, bold: Boolean = false): TextView {
@@ -305,6 +315,17 @@ class MainActivity : Activity() {
 
     // ---------- Siklus hidup ----------
 
+    // DPI & ukuran font sistem diabaikan: lebar layar launcher selalu setara 360dp x skala
+    override fun attachBaseContext(newBase: Context) {
+        val dm = newBase.resources.displayMetrics
+        val skala = newBase.getSharedPreferences("cfg", MODE_PRIVATE).getInt("skala", 100).coerceIn(70, 140)
+        val cfg = Configuration(newBase.resources.configuration)
+        cfg.densityDpi = max(120, (min(dm.widthPixels, dm.heightPixels) / 360f * 160f * skala / 100f).roundToInt())
+        cfg.fontScale = 1f
+        applyOverrideConfiguration(cfg)
+        super.attachBaseContext(newBase)
+    }
+
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -327,7 +348,6 @@ class MainActivity : Activity() {
             wallpaperGeser(x)
         }
         pager.onLong = { if (rsItem == null) sheetUtama() }
-        // Geser ke bawah di area kosong = buka pusat notifikasi
         pager.onSwipeDown = { if (!selMode && sheetBox == null && !dragging && rsItem == null) bukaNotif() }
         content = LinearLayout(this)
         content.orientation = LinearLayout.HORIZONTAL
@@ -601,12 +621,16 @@ class MainActivity : Activity() {
         root.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220).start()
     }
 
+    // Blur isi layar (+ wallpaper kalau didukung). Mematikan blur selalu bekerja
     private fun blur(on: Boolean) {
-        if (Build.VERSION.SDK_INT < 31 || !prefs.getBoolean("blur", true)) return
-        val to = if (on) 22f else 0f
+        if (Build.VERSION.SDK_INT < 31) return
+        val to = if (on) 24f else 0f
+        if (to == blurTo) return
+        blurTo = to
         blurAnim?.cancel()
         val a = ValueAnimator.ofFloat(blurNow, to)
-        a.duration = 280
+        a.duration = 300
+        a.interpolator = quint
         a.addUpdateListener {
             blurNow = it.animatedValue as Float
             try {
@@ -617,13 +641,20 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
             }
+            try {
+                window.setBackgroundBlurRadius((blurNow * 1.6f).toInt())
+            } catch (e: Exception) {
+            }
         }
         a.start()
         blurAnim = a
     }
 
+    // Popup utama selalu memburamkan latar; folder & notifikasi hanya kalau dinyalakan di pengaturan
     private fun cekBlur() {
-        blur(folderPanel != null || (sheetBox != null && !sheetHidden) || notifPanel != null)
+        val popup = sheetBox != null && !sheetHidden
+        val lain = folderPanel != null || notifPanel != null
+        blur(popup || (lain && prefs.getBoolean("blur", false)))
     }
 
     private fun wallpaperGeser(sx: Int) {
@@ -639,7 +670,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // Dock & tombol cari menghilang halus saat menuju library; titik halaman bergeser mengikuti jari
+    // Menuju library: dock, tombol cari, dan titik halaman menghilang halus. Titik mengikuti jari
     private fun animBawah(x: Int) {
         val w = pager.pageW
         if (w <= 0) return
@@ -649,6 +680,9 @@ class MainActivity : Activity() {
         dock.alpha = 1f - p
         dock.translationY = p * (dockIcon + dp(60))
         dock.visibility = if (p >= 1f) View.INVISIBLE else View.VISIBLE
+        dotsCap.alpha = 1f - p
+        dotsCap.translationY = p * dp(40)
+        dotsCap.visibility = if (dots.childCount < 2) View.GONE else if (p >= 1f) View.INVISIBLE else View.VISIBLE
         pillWrap.alpha = f0 * (1f - p)
         pillWrap.visibility = if (pillWrap.alpha <= 0.01f) View.INVISIBLE else View.VISIBLE
         val pos = x.toFloat() / w
@@ -665,7 +699,7 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val gen = ++generasi
-        val px = dp(prefs.getInt("size", 56))
+        val px = iconTarget()
         val pk = prefs.getString("pack", "") ?: ""
         val dens = resources.displayMetrics.densityDpi
         Thread {
@@ -731,7 +765,6 @@ class MainActivity : Activity() {
         if (tata.pages.isEmpty()) tata.pages.add(ArrayList())
         val placed = tata.placedKeys()
         for (a in list) {
-            // App baru masuk ke tempat kosong pertama di halaman terakhir
             if (a.key !in placed && a.key !in tata.removed) {
                 tata.pages[tata.pages.size - 1].add(Item(Item.APP, a.key))
             }
@@ -739,8 +772,21 @@ class MainActivity : Activity() {
         simpanTata()
     }
 
-    private fun simpanTata() {
+    // prune = sheet kosong otomatis dihapus (kecuali tinggal satu)
+    private fun simpanTata(prune: Boolean = true) {
         tata.normalize(kolom(), baris())
+        if (prune) {
+            val cur = pager.halaman()
+            var i = 0
+            while (i < tata.pages.size) {
+                if (tata.pages[i].isEmpty() && tata.pages.size > 1) {
+                    tata.pages.removeAt(i)
+                    if (i < cur) pageShift++
+                } else {
+                    i++
+                }
+            }
+        }
         prefs.edit().putString("tata", tata.toJson()).apply()
     }
 
@@ -847,7 +893,6 @@ class MainActivity : Activity() {
         if (path != null) cv.clipPath(path)
         cv.translate(ins, ins)
         if (shape != 0 && Build.VERSION.SDK_INT >= 26 && dr is AdaptiveIconDrawable) {
-            // Lapisan adaptif digambar tanpa topeng sistem supaya bentuk pilihan dipakai
             val full = (sz * 1.5f).toInt()
             val off = (full - sz) / 2f
             cv.translate(-off, -off)
@@ -932,16 +977,16 @@ class MainActivity : Activity() {
 
         gridPadX = dp(8)
         gridPadY = dp(6)
-        val want = dp(prefs.getInt("size", 56))
         cellW = (w - 2 * gridPadX) / cols
-        dockIcon = max(dp(32), min(want, cellW - dp(10)))
-        // Area grid = tinggi pager dikurangi bar bawah (tombol cari + titik + dock)
+        dockIcon = max(dp(32), min(iconTarget(), cellW - dp(6)))
         val bottomH = dp(102) + dockIcon
         cellH = (h - bottomH - 2 * gridPadY) / rows
-        iconPx = max(dp(32), min(want, min(cellW - dp(10), cellH - (if (labelsOn) dp(26) else dp(8)))))
+        iconPx = max(dp(32), min(iconTarget(), cellH - (if (labelsOn) dp(26) else dp(6))))
 
         val oldW = pager.pageW
-        val keep = if (oldW > 0) (pager.scrollX.toFloat() / oldW).roundToInt() else hal
+        val raw = if (oldW > 0) (pager.scrollX.toFloat() / oldW).roundToInt() else hal
+        val keep = max(0, raw - pageShift)
+        pageShift = 0
         val old = HashMap<String, FloatArray>(posNew)
         posNew.clear()
         cellViews.clear()
@@ -968,7 +1013,6 @@ class MainActivity : Activity() {
                 posNew[s.item.id] = floatArrayOf(p.toFloat(), left.toFloat(), top.toFloat())
                 val o = old[s.item.id]
                 if (o != null) {
-                    // Item yang berpindah meluncur halus ke tempat barunya
                     if (o[0] == p.toFloat() && (o[1] != left.toFloat() || o[2] != top.toFloat())) {
                         v.translationX = o[1] - left
                         v.translationY = o[2] - top
@@ -987,7 +1031,6 @@ class MainActivity : Activity() {
         content.addView(libPage, LinearLayout.LayoutParams(w, MP))
         pager.pageW = w
 
-        // Dock: 4 slot, tanpa nama
         dock.removeAllViews()
         val dlp = LinearLayout.LayoutParams(MP, dockIcon + dp(26))
         dlp.setMargins(dp(14), 0, dp(14), dp(10))
@@ -1148,7 +1191,6 @@ class MainActivity : Activity() {
             lp.setMargins(dp(4), 0, dp(4), 0)
             dots.addView(v, lp)
         }
-        dotsCap.visibility = if (n < 2) View.GONE else View.VISIBLE
         animBawah(pager.scrollX)
     }
 
@@ -1268,13 +1310,13 @@ class MainActivity : Activity() {
     }
 
     private fun keLibrary(fokus: Boolean) {
-        pager.go(tata.pages.size, 420L)
+        pager.go(tata.pages.size, 460L)
         if (fokus) {
             pager.postDelayed({
                 searchBox.requestFocus()
                 getSystemService(InputMethodManager::class.java)
                     .showSoftInput(searchBox, InputMethodManager.SHOW_IMPLICIT)
-            }, 420)
+            }, 460)
         }
     }
 
@@ -1339,7 +1381,6 @@ class MainActivity : Activity() {
                             v.parent?.requestDisallowInterceptTouchEvent(true)
                             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             if (ref.src == SRC_PICKER) {
-                                // Dari daftar widget: langsung geser tanpa menu
                                 drag = true
                                 mulaiDrag(v, ref, cx, cy)
                             } else {
@@ -1384,14 +1425,13 @@ class MainActivity : Activity() {
 
     private fun namaWidget(k: String): String = when (k) {
         "clockbig" -> "Jam besar"
-        "clock" -> "Jam analog"
+        "clock" -> "Jam"
         "battery" -> "Baterai"
         "photo1" -> "Foto lebar"
-        "photo2" -> "Foto kotak"
+        "photo2" -> "Foto"
         else -> "Widget"
     }
 
-    // Ukuran (kolom, baris) item yang sedang digeser
     private fun spans(ref: Ref): IntArray {
         if (ref.src == SRC_PICKER) return spansKind(ref.key)
         val x = ref.item
@@ -1419,7 +1459,7 @@ class MainActivity : Activity() {
             ghostW = (sp[0] * cellW * 0.7f).toInt()
             ghostH = (sp[1] * cellH * 0.7f).toInt()
             val f = FrameLayout(this)
-            f.background = glass(GlassDrawable.WIDGET, 22, 2.5f)
+            f.background = glass(GlassDrawable.CLEAR, 22, 2f)
             val t = tv(if (ref.src == SRC_PICKER && ref.key.startsWith("aw:")) "Widget" else namaWidget(ref.item?.kind ?: ref.key), 14f, Color.WHITE, true)
             t.gravity = Gravity.CENTER
             f.addView(t, FrameLayout.LayoutParams(MP, MP))
@@ -1514,7 +1554,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // Tentukan tujuan drop: dock, atau sel bebas di halaman
     private fun hitTest(rx: Float, ry: Float): Drop {
         val ref = dragRef ?: return Drop(0)
         if (ref.type == Item.APP && dock.visibility == View.VISIBLE && dock.alpha > 0.5f) {
@@ -1627,7 +1666,6 @@ class MainActivity : Activity() {
                     if (t.type == Item.FOLDER) {
                         t.addApp(ref.key)
                     } else {
-                        // Dua app bertumpuk = folder baru
                         val f = Item(Item.FOLDER, "f" + System.currentTimeMillis())
                         f.name = "Folder"
                         f.col = t.col
@@ -1681,6 +1719,7 @@ class MainActivity : Activity() {
     // ---------- Menu tahan (popup) ----------
 
     private fun tampilMenu(anchor: View, ref: Ref) {
+        if (sheetBox != null || notifPanel != null || rsItem != null) return
         tutupMenu()
         val a: App? = if (ref.type == Item.APP) appMap[ref.key] else null
         val m = ArrayList<Aksi>()
@@ -1982,7 +2021,6 @@ class MainActivity : Activity() {
             toast("Pilih minimal 2 app")
             return
         }
-        // Folder ditaruh di posisi app terpilih pertama di layar utama
         var pi = -1
         var fc = -1
         var fr = -1
@@ -2004,7 +2042,7 @@ class MainActivity : Activity() {
         for (k in keys) f.addApp(k)
         f.col = fc
         f.row = fr
-        val page = if (pi >= 0) tata.pages[pi] else tata.pages[tata.pages.size - 1]
+        val page = if (pi >= 0 && pi < tata.pages.size) tata.pages[pi] else tata.pages[tata.pages.size - 1]
         page.add(f)
         tutupFolder(false)
         keluarPilih()
@@ -2095,13 +2133,12 @@ class MainActivity : Activity() {
                 panel.pivotY = acy - panel.top
                 panel.scaleX = 0.2f
                 panel.scaleY = 0.2f
-                panel.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380).setInterpolator(quint).start()
+                panel.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420).setInterpolator(quint).start()
                 return true
             }
         })
     }
 
-    // Isi grid panel: folder memakai posisi bebas, kategori berurutan
     private fun isiPanel() {
         val g = pgrid ?: return
         bersihReg(2)
@@ -2149,12 +2186,12 @@ class MainActivity : Activity() {
             return
         }
         sc?.animate()?.alpha(0f)?.setDuration(220)?.withEndAction { overlay.removeView(sc) }?.start()
-        p?.animate()?.scaleX(0.2f)?.scaleY(0.2f)?.alpha(0f)?.setDuration(260)
+        p?.animate()?.scaleX(0.2f)?.scaleY(0.2f)?.alpha(0f)?.setDuration(280)
             ?.setInterpolator(AccelerateInterpolator(1.4f))
             ?.withEndAction { overlay.removeView(p) }?.start()
     }
 
-    // ---------- Bottom sheet (tahan layar kosong) ----------
+    // ---------- Popup liquid glass (tahan layar kosong) ----------
 
     private fun judul(t: String): TextView {
         val x = tv(t, 18f, Color.WHITE, true)
@@ -2174,10 +2211,6 @@ class MainActivity : Activity() {
                 tutupSheet(true)
                 tambahHalaman()
             },
-            Tile("🗑️", "Hapus sheet kosong") {
-                tutupSheet(true)
-                hapusKosong()
-            },
             Tile("🧩", "Widget") {
                 bukaSheet(viewPicker())
             },
@@ -2187,6 +2220,10 @@ class MainActivity : Activity() {
             Tile("🔍", "Cari app") {
                 tutupSheet(true)
                 keLibrary(true)
+            },
+            Tile("🔔", "Notifikasi") {
+                tutupSheet(true)
+                frame.postDelayed({ bukaNotif() }, 280)
             },
             Tile("🎨", "Icon pack") {
                 tutupSheet(true)
@@ -2217,7 +2254,7 @@ class MainActivity : Activity() {
         val v = LinearLayout(this)
         v.orientation = LinearLayout.VERTICAL
         v.gravity = Gravity.CENTER
-        v.background = glass(GlassDrawable.LIGHT, 18)
+        v.background = glass(GlassDrawable.CLEAR, 20, 1.4f)
         v.setPadding(dp(6), dp(8), dp(6), dp(8))
         val e = tv(t.emoji, 26f)
         e.gravity = Gravity.CENTER
@@ -2241,54 +2278,57 @@ class MainActivity : Activity() {
         return v
     }
 
+    // Popup melayang berlapis kaca; latar di belakangnya diburamkan
     private fun bukaSheet(content: View) {
         val lama = sheetBox
         if (lama != null) {
-            lama.removeViewAt(1)
+            lama.removeViewAt(0)
             content.alpha = 0f
             lama.addView(content)
-            content.animate().alpha(1f).setDuration(220).start()
+            content.animate().alpha(1f).setDuration(240).start()
             return
         }
         val sc = View(this)
-        sc.setBackgroundColor(0x77000000)
+        sc.setBackgroundColor(0x44000000)
         sc.alpha = 0f
         sc.setOnClickListener { tutupSheet(true) }
         overlay.addView(sc, FrameLayout.LayoutParams(MP, MP))
         sheetScrim = sc
-        sc.animate().alpha(1f).setDuration(260).start()
+        sc.animate().alpha(1f).setDuration(300).start()
 
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.background = Ui.topRounded(0xF01C1C1E.toInt(), dp(28).toFloat())
-        box.setPadding(dp(16), dp(10), dp(16), navInset + dp(16))
+        box.background = glass(GlassDrawable.DARK, 34, 1.6f)
+        box.setPadding(dp(16), dp(16), dp(16), dp(16))
         box.isClickable = true
-        val handle = View(this)
-        handle.background = Ui.rounded(Ui.w(85), dp(2).toFloat())
-        val hp = LinearLayout.LayoutParams(dp(40), dp(4))
-        hp.gravity = Gravity.CENTER_HORIZONTAL
-        hp.bottomMargin = dp(12)
-        box.addView(handle, hp)
         box.addView(content)
-        overlay.addView(box, FrameLayout.LayoutParams(MP, WC, Gravity.BOTTOM))
+        val lp = FrameLayout.LayoutParams(MP, WC, Gravity.BOTTOM)
+        lp.setMargins(dp(14), 0, dp(14), navInset + dp(14))
+        box.alpha = 0f
+        overlay.addView(box, lp)
         sheetBox = box
         cekBlur()
         box.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 box.viewTreeObserver.removeOnPreDrawListener(this)
-                box.translationY = box.height.toFloat()
-                box.animate().translationY(0f).setDuration(420).setInterpolator(quint).start()
+                box.pivotX = box.width / 2f
+                box.pivotY = box.height.toFloat()
+                box.scaleX = 0.9f
+                box.scaleY = 0.9f
+                box.translationY = dp(50).toFloat()
+                box.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(480)
+                    .setInterpolator(quint).start()
                 return true
             }
         })
     }
 
-    // Sembunyikan sheet saat menyeret widget (view tetap ada supaya sentuhan tidak terputus)
+    // Sembunyikan popup saat menyeret widget (view tetap ada supaya sentuhan tidak terputus)
     private fun sembunyiSheet() {
         val box = sheetBox ?: return
         sheetScrim?.let { overlay.removeView(it) }
         sheetScrim = null
-        box.animate().alpha(0f).translationY(box.height * 0.3f).setDuration(200).start()
+        box.animate().alpha(0f).translationY(dp(40).toFloat()).setDuration(220).start()
         sheetHidden = true
         cekBlur()
     }
@@ -2305,8 +2345,8 @@ class MainActivity : Activity() {
             if (sc != null) overlay.removeView(sc)
             return
         }
-        sc?.animate()?.alpha(0f)?.setDuration(240)?.withEndAction { overlay.removeView(sc) }?.start()
-        box.animate().translationY(box.height.toFloat()).setDuration(280)
+        sc?.animate()?.alpha(0f)?.setDuration(260)?.withEndAction { overlay.removeView(sc) }?.start()
+        box.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).translationY(dp(40).toFloat()).setDuration(280)
             .setInterpolator(AccelerateInterpolator(1.5f))
             .withEndAction { overlay.removeView(box) }.start()
     }
@@ -2316,7 +2356,7 @@ class MainActivity : Activity() {
     private fun kartu(): LinearLayout {
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
-        c.background = glass(GlassDrawable.LIGHT, 16)
+        c.background = glass(GlassDrawable.CLEAR, 16)
         c.setPadding(dp(16), dp(12), dp(16), dp(12))
         val lp = LinearLayout.LayoutParams(MP, WC)
         lp.bottomMargin = dp(8)
@@ -2379,14 +2419,19 @@ class MainActivity : Activity() {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.addView(judul("Pengaturan"))
-        box.addView(kartuSlider("Ukuran ikon (dp)", 40, 72, prefs.getInt("size", 56)) {
-            prefs.edit().putInt("size", it).apply()
+        box.addView(kartuSlider("Skala launcher (%) · kebal DPI sistem", 70, 140, prefs.getInt("skala", 100)) {
+            prefs.edit().putInt("skala", it).apply()
+            recreate()
+        })
+        box.addView(kartuSlider("Ukuran ikon (% dari sel)", 40, 100, prefs.getInt("sizep", 68).coerceIn(40, 100)) {
+            prefs.edit().putInt("sizep", it).apply()
             refresh()
         })
         box.addView(kartuSlider("Jumlah kolom", 3, 6, kolom()) {
             prefs.edit().putInt("cols", it).apply()
             simpanTata()
             rebuild()
+            refresh()
         })
         box.addView(kartuSlider("Jumlah baris", 4, 8, baris()) {
             prefs.edit().putInt("rows", it).apply()
@@ -2397,6 +2442,10 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("labels", it).apply()
             rebuild()
         })
+        box.addView(kartuSwitch("Tampilkan nama widget kecil", prefs.getBoolean("wlabels", true)) {
+            prefs.edit().putBoolean("wlabels", it).apply()
+            rebuild()
+        })
         box.addView(kartuSwitch("Efek kaca pada ikon", prefs.getBoolean("glass", true)) {
             prefs.edit().putBoolean("glass", it).apply()
             refresh()
@@ -2405,8 +2454,9 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("paralaks", it).apply()
         })
         if (Build.VERSION.SDK_INT >= 31) {
-            box.addView(kartuSwitch("Latar buram (blur)", prefs.getBoolean("blur", true)) {
+            box.addView(kartuSwitch("Blur saat folder/notifikasi terbuka", prefs.getBoolean("blur", false)) {
                 prefs.edit().putBoolean("blur", it).apply()
+                cekBlur()
             })
         }
         box.addView(kartuSwitch("Kunci layout", prefs.getBoolean("lock", false)) {
@@ -2435,7 +2485,7 @@ class MainActivity : Activity() {
 
     private fun tambahHalaman() {
         tata.pages.add(ArrayList())
-        simpanTata()
+        simpanTata(false)
         rebuild()
         pager.postDelayed({ pager.go(tata.pages.size - 1, 460L) }, 120)
         toast("Sheet ditambahkan")
@@ -2450,73 +2500,76 @@ class MainActivity : Activity() {
         pager.efek()
     }
 
-    private fun hapusKosong() {
-        var n = 0
-        val it2 = tata.pages.iterator()
-        while (it2.hasNext()) {
-            val pg = it2.next()
-            if (pg.isEmpty() && tata.pages.size > 1) {
-                it2.remove()
-                n++
-            }
-        }
-        if (n == 0) {
-            toast("Tidak ada sheet kosong")
-        } else {
-            simpanTata()
-            rebuild()
-            toast("$n sheet kosong dihapus")
-        }
-    }
-
     // ---------- Widget ----------
 
-    private fun kartuWidget(inner: View, r: Int): FrameLayout {
-        val f = FrameLayout(this)
-        f.background = glass(GlassDrawable.WIDGET, r, 3f)
-        inner.background = glass(GlassDrawable.LIGHT, max(r - 8, 8))
-        val lp = FrameLayout.LayoutParams(MP, MP)
-        lp.setMargins(dp(8), dp(8), dp(8), dp(8))
-        f.addView(inner, lp)
-        return f
-    }
-
     private fun viewWidget(kind: String, r: Int): View = when (kind) {
-        "clockbig" -> {
-            val c = ClockBigView(this)
-            c.background = glass(GlassDrawable.WIDGET, r, 3f)
+        "clockbig" -> ClockBigView(this)
+        "clock" -> {
+            val c = AnalogClockView(this)
+            c.background = glass(GlassDrawable.CLEAR, r, 1.8f)
             c
         }
-        "clock" -> kartuWidget(AnalogClockView(this), r)
-        "battery" -> kartuWidget(BatteryView(this), r)
+        "battery" -> {
+            val c = BatteryView(this)
+            c.background = glass(GlassDrawable.CLEAR, r, 1.8f)
+            c
+        }
         else -> PhotoWidget(this, dp(r).toFloat())
     }
 
+    // Pasang sentuhan widget: view dibuat "clickable" supaya tahan lama tidak ikut membuka popup layar kosong
+    private fun pasangW(v: View, w: Item, klik: (() -> Unit)?) {
+        v.setOnTouchListener(CellTouch(Ref(Item.WIDGET, w.id, SRC_HOME, w, null)))
+        v.setOnClickListener {
+            if (suppressClick) {
+                suppressClick = false
+            } else if (!selMode && klik != null) {
+                klik()
+            }
+        }
+    }
+
+    // Widget kecil: ubin persegi (tidak lonjong) + nama di bawah yang bisa disembunyikan
     private fun buatWidget(s: Slot): View {
         val w = s.item
         val wpx = s.spanC * cellW - dp(8)
         val hpx = s.spanR * cellH - dp(8)
         if (w.kind == "aw") return viewAw(w, wpx, hpx)
-        val v: View
-        if (w.kind.startsWith("photo")) {
+        val kecil = w.kind == "clock" || w.kind == "battery" || w.kind == "photo2"
+        val lab = kecil && prefs.getBoolean("wlabels", true)
+        var tw = wpx
+        var th = hpx - (if (lab) dp(26) else 0)
+        if (kecil && s.spanC == s.spanR) {
+            val side = min(wpx, th)
+            tw = side
+            th = side
+        }
+        val foto = w.kind.startsWith("photo")
+        val klik: (() -> Unit)? = if (foto) ({ pilihFoto(w.id) }) else null
+        val tile: View
+        if (foto) {
             val pw = PhotoWidget(this, dp(26).toFloat())
             photoViews[w.id] = pw
-            photoSz[w.id] = intArrayOf(wpx, hpx)
+            photoSz[w.id] = intArrayOf(tw, th)
             pw.tampil(photoBmps[w.id], false)
             if (photoBmps[w.id] == null) muatFoto(w.id)
-            pw.setOnClickListener {
-                if (suppressClick) {
-                    suppressClick = false
-                } else if (!selMode) {
-                    pilihFoto(w.id)
-                }
-            }
-            v = pw
+            tile = pw
         } else {
-            v = viewWidget(w.kind, 26)
+            tile = viewWidget(w.kind, 26)
         }
-        v.setOnTouchListener(CellTouch(Ref(Item.WIDGET, w.id, SRC_HOME, w, null)))
-        return v
+        pasangW(tile, w, klik)
+        if (!kecil) return tile
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER
+        col.addView(tile, LinearLayout.LayoutParams(tw, max(th, dp(40))))
+        if (lab) {
+            val lp = LinearLayout.LayoutParams(MP, WC)
+            lp.topMargin = dp(4)
+            col.addView(label(namaWidget(w.kind)), lp)
+        }
+        pasangW(col, w, klik)
+        return col
     }
 
     private fun hapusWidget(w: Item) {
@@ -2532,7 +2585,6 @@ class MainActivity : Activity() {
         rebuild()
     }
 
-    // Tempat khusus widget: tahan lalu geser ke layar utama
     private fun entriWidget(kind: String, nama: String, wdp: Int, hdp: Int): View {
         val e = LinearLayout(this)
         e.orientation = LinearLayout.VERTICAL
@@ -2575,7 +2627,7 @@ class MainActivity : Activity() {
         for (pi in provs) {
             val row = LinearLayout(this)
             row.gravity = Gravity.CENTER_VERTICAL
-            row.background = glass(GlassDrawable.LIGHT, 16)
+            row.background = glass(GlassDrawable.CLEAR, 16)
             row.setPadding(dp(10), dp(8), dp(10), dp(8))
             val img = ImageView(this)
             img.scaleType = ImageView.ScaleType.FIT_CENTER
@@ -2623,8 +2675,8 @@ class MainActivity : Activity() {
         if (info == null) {
             val t = tv("Widget tidak tersedia", 12f)
             t.gravity = Gravity.CENTER
-            t.background = glass(GlassDrawable.LIGHT, 22)
-            t.setOnTouchListener(CellTouch(Ref(Item.WIDGET, item.id, SRC_HOME, item, null)))
+            t.background = glass(GlassDrawable.CLEAR, 22)
+            pasangW(t, item, null)
             return t
         }
         val hv = awHost.createView(this, item.wid, info)
@@ -2639,6 +2691,7 @@ class MainActivity : Activity() {
             }
         }
         val box = WidgetBox(this)
+        box.isClickable = true
         box.addView(hv, FrameLayout.LayoutParams(MP, MP))
         val ct = CellTouch(Ref(Item.WIDGET, item.id, SRC_HOME, item, null))
         box.onFire = { x, y -> ct.begin(box, x, y) }
@@ -2702,7 +2755,7 @@ class MainActivity : Activity() {
         pendInfo = null
     }
 
-    // ---------- Atur ukuran widget: geser garis di sekeliling widget ----------
+    // ---------- Atur ukuran widget: geser titik di sekeliling widget ----------
 
     private fun mulaiResize(item: Item) {
         selesaiResize()
@@ -2893,7 +2946,6 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // Decode foto hemat memori (diperkecil + putar sesuai EXIF)
     private fun dekode(u: Uri, w: Int, h: Int): Bitmap? {
         return try {
             val o = BitmapFactory.Options()
@@ -2963,7 +3015,6 @@ class MainActivity : Activity() {
         overlay.addView(p, FrameLayout.LayoutParams(MP, MP))
         notifPanel = p
         p.refresh()
-        // Realtime: panel ikut berubah saat notifikasi masuk/hilang
         NotifService.onChange = { runOnUiThread { notifPanel?.refresh() } }
         return p
     }
@@ -2971,7 +3022,7 @@ class MainActivity : Activity() {
     private fun bukaNotif() {
         val p = siapNotif()
         cekBlur()
-        p.animate().translationY(0f).setDuration(420).setInterpolator(quint).start()
+        p.animate().translationY(0f).setDuration(460).setInterpolator(quint).start()
     }
 
     private fun tutupNotif(anim: Boolean) {
@@ -2983,7 +3034,7 @@ class MainActivity : Activity() {
             overlay.removeView(p)
             return
         }
-        p.animate().translationY(-frame.height.toFloat()).setDuration(320)
+        p.animate().translationY(-frame.height.toFloat()).setDuration(340)
             .setInterpolator(AccelerateInterpolator(1.3f))
             .withEndAction { overlay.removeView(p) }.start()
     }
@@ -3000,7 +3051,6 @@ class MainActivity : Activity() {
             val loc = IntArray(2)
             v.getLocationOnScreen(loc)
             rect = Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
-            // App terbuka membesar dari ikon (clip reveal), mirip iPhone
             val ao = if (Build.VERSION.SDK_INT >= 23) {
                 ActivityOptions.makeClipRevealAnimation(v, 0, 0, v.width, v.height)
             } else {
