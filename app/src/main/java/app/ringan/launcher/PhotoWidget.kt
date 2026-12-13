@@ -12,7 +12,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 
-// Widget foto: sudut membulat, pinggiran kaca, ganti foto dengan crossfade
 class PhotoWidget(ctx: Context, private val radius: Float) : FrameLayout(ctx) {
     private val front = ImageView(ctx)
     private val back = ImageView(ctx)
@@ -39,9 +38,11 @@ class PhotoWidget(ctx: Context, private val radius: Float) : FrameLayout(ctx) {
         foreground = GlassDrawable(radius, GlassDrawable.RIM, 2.2f * ctx.resources.displayMetrics.density)
     }
 
-    // Sembunyikan teks petunjuk saat foto sedang dimuat
-    fun hideHint() {
-        hint.visibility = View.GONE
+    // Lepas gambar dari memori tanpa menampilkan teks petunjuk (dipakai saat memori sempit)
+    fun lepas() {
+        front.animate().cancel()
+        front.setImageBitmap(null)
+        back.setImageBitmap(null)
     }
 
     fun tampil(b: Bitmap?, animasi: Boolean) {
