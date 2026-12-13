@@ -12,20 +12,21 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
-// Halaman tanpa layer tumpang tindih: alpha & scale ringan di GPU
 class PageView(ctx: Context) : FrameLayout(ctx) {
     override fun hasOverlappingRendering(): Boolean = false
 }
 
-// Pager geser: snap halus, efek zoom-out + miring 3D + redup (tanpa layer GPU tambahan supaya hemat RAM)
+// Pager halaman: snap halus, zoom-out + miring 3D + redup. Tanpa layer GPU (hemat RAM)
 class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     var pageW = 0
     var onPage: ((Int) -> Unit)? = null
     var onScroll: ((Int) -> Unit)? = null
     var onLong: (() -> Unit)? = null
     var onSwipeDown: (() -> Unit)? = null
+    var onSwipeUp: (() -> Unit)? = null
     private var flung = false
     private var lastPage = -1
     private var anim: ValueAnimator? = null
@@ -38,8 +39,13 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
         }
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (e1 != null && vy > 900f && abs(vy) > abs(vx) * 1.5f && e2.y - e1.y > 140f) {
+            if (e1 == null || abs(vy) < 900f || abs(vy) < abs(vx) * 1.5f) return false
+            if (vy > 0 && e2.y - e1.y > 140f) {
                 onSwipeDown?.invoke()
+                return true
+            }
+            if (vy < 0 && e1.y - e2.y > 140f) {
+                onSwipeUp?.invoke()
                 return true
             }
             return false
@@ -55,7 +61,6 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
 
     fun halaman(): Int = if (pageW > 0) (scrollX.toFloat() / pageW).roundToInt() else 0
 
-    // Pindah ke halaman dengan animasi easeOutQuint
     fun go(page: Int, durasi: Long = 420L) {
         if (pageW <= 0) return
         val maxPage = max(0, jumlah() - 1)
@@ -70,7 +75,6 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
         anim = a
     }
 
-    // Zoom-out dalam + miring 3D + redup untuk halaman yang menjauh dari tengah
     fun efek() {
         val c = getChildAt(0) as? ViewGroup ?: return
         if (pageW <= 0) return
@@ -133,6 +137,62 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
         onScroll?.invoke(l)
         if (pageW > 0) {
             val p = (l.toFloat() / pageW).roundToInt()
+            if (p != lastPage) {
+                lastPage = p
+                onPage?.invoke(p)
+            }
+        }
+    }
+}
+
+// Dock yang bisa digeser kiri-kanan (beberapa slide)
+class DockPager(ctx: Context) : HorizontalScrollView(ctx) {
+    var pageW = 0
+    var onPage: ((Int) -> Unit)? = null
+    private var flung = false
+    private var lastPage = -1
+
+    init {
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+    }
+
+    fun halaman(): Int = if (pageW > 0) (scrollX.toFloat() / pageW).roundToInt() else 0
+
+    fun go(page: Int) {
+        if (pageW <= 0) return
+        val maxPage = max(0, ((getChildAt(0)?.width ?: 0) / pageW) - 1)
+        smoothScrollTo(page.coerceIn(0, maxPage) * pageW, 0)
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) flung = false
+        val r = super.onTouchEvent(e)
+        val a = e.actionMasked
+        if ((a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) && !flung) snap(0)
+        return r
+    }
+
+    override fun fling(velocityX: Int) {
+        flung = true
+        snap(velocityX)
+    }
+
+    private fun snap(v: Int) {
+        if (pageW <= 0) return
+        val cur = scrollX.toFloat() / pageW
+        val t = when {
+            v > 300 -> floor(cur).toInt() + 1
+            v < -300 -> ceil(cur).toInt() - 1
+            else -> cur.roundToInt()
+        }
+        go(t)
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        if (pageW > 0) {
+            val p = min(max(0, (l.toFloat() / pageW).roundToInt()), 99)
             if (p != lastPage) {
                 lastPage = p
                 onPage?.invoke(p)
