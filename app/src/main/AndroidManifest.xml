@@ -3,6 +3,9 @@
 
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
         android:allowBackup="false"
@@ -11,7 +14,6 @@
         android:label="LauncherZenn"
         android:theme="@style/Tema">
 
-        <!-- configChanges lengkap: perubahan DPI/ukuran font sistem tidak mengganggu launcher -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -41,6 +43,20 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <!-- Aksesibilitas: dipakai tombol screenshot di Pusat Kontrol -->
+        <service
+            android:name=".ZennAccess"
+            android:exported="true"
+            android:label="LauncherZenn"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/access_config" />
         </service>
     </application>
 </manifest>
