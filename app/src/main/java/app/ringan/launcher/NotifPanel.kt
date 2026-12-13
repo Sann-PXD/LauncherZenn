@@ -26,9 +26,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
-// Pusat notifikasi ala iPhone: jam besar, kartu kaca, geser untuk hapus
+// Pusat notifikasi: naik dari bawah. Tarik bagian atas (jam) ke bawah untuk menutup
 class NotifPanel(
     ctx: Context,
     private val iconFor: (String) -> Drawable?,
@@ -42,7 +43,6 @@ class NotifPanel(
     private val time = TextView(ctx)
     private val list = LinearLayout(ctx)
     private val clear = TextView(ctx)
-    private val bottom = LinearLayout(ctx)
     private var y0 = 0f
     private val rc = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) = head()
@@ -54,6 +54,17 @@ class NotifPanel(
         setBackgroundColor(Color.argb(150, 0, 0, 0))
         isClickable = true
         col.orientation = LinearLayout.VERTICAL
+        val mp = ViewGroup.LayoutParams.MATCH_PARENT
+        val wc = ViewGroup.LayoutParams.WRAP_CONTENT
+
+        val header = LinearLayout(ctx)
+        header.orientation = LinearLayout.VERTICAL
+        header.gravity = Gravity.CENTER_HORIZONTAL
+        val handle = View(ctx)
+        handle.background = Ui.rounded(Ui.w(130), dp(2).toFloat())
+        val lpH = LinearLayout.LayoutParams(dp(44), dp(4))
+        lpH.bottomMargin = dp(10)
+        header.addView(handle, lpH)
         date.setTextColor(Ui.w(215))
         date.textSize = 17f
         date.gravity = Gravity.CENTER
@@ -61,14 +72,27 @@ class NotifPanel(
         time.textSize = 80f
         time.gravity = Gravity.CENTER
         time.typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-        col.addView(date, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(time, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        header.addView(date, LinearLayout.LayoutParams(mp, wc))
+        header.addView(time, LinearLayout.LayoutParams(mp, wc))
+        // Tarik ke bawah untuk menutup
+        header.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> y0 = e.rawY
+                MotionEvent.ACTION_MOVE -> translationY = max(0f, e.rawY - y0)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (translationY > height * 0.2f) onClose() else animate().translationY(0f).setDuration(260).start()
+                }
+            }
+            true
+        }
+        col.addView(header, LinearLayout.LayoutParams(mp, wc))
+
         list.orientation = LinearLayout.VERTICAL
         val sv = ScrollView(ctx)
         sv.isVerticalScrollBarEnabled = false
         sv.overScrollMode = OVER_SCROLL_NEVER
         sv.addView(list)
-        val lpS = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        val lpS = LinearLayout.LayoutParams(mp, 0, 1f)
         lpS.topMargin = dp(12)
         col.addView(sv, lpS)
 
@@ -79,33 +103,16 @@ class NotifPanel(
         clear.setPadding(dp(20), 0, dp(20), 0)
         clear.background = GlassDrawable(dp(18).toFloat(), GlassDrawable.LIGHT, dp(1) * 1.3f)
         clear.setOnClickListener { hapusSemua() }
-        val handle = View(ctx)
-        handle.background = Ui.rounded(Ui.w(130), dp(2).toFloat())
-        bottom.orientation = LinearLayout.VERTICAL
-        bottom.gravity = Gravity.CENTER_HORIZONTAL
-        bottom.addView(clear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
-        val lpH = LinearLayout.LayoutParams(dp(44), dp(4))
-        lpH.topMargin = dp(14)
-        lpH.bottomMargin = dp(8)
-        bottom.addView(handle, lpH)
-        // Geser ke atas di area bawah untuk menutup
-        bottom.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> y0 = e.rawY
-                MotionEvent.ACTION_MOVE -> translationY = min(0f, e.rawY - y0)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (translationY < -height * 0.2f) onClose() else animate().translationY(0f).setDuration(260).start()
-                }
-            }
-            true
-        }
-        col.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(col, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val lpC = LinearLayout.LayoutParams(wc, dp(36))
+        lpC.gravity = Gravity.CENTER_HORIZONTAL
+        lpC.topMargin = dp(10)
+        col.addView(clear, lpC)
+        addView(col, LayoutParams(mp, mp))
         head()
     }
 
     fun setInsets(top: Int, bot: Int) {
-        col.setPadding(dp(16), top + dp(20), dp(16), bot + dp(10))
+        col.setPadding(dp(16), top + dp(14), dp(16), bot + dp(14))
     }
 
     private fun head() {
@@ -144,7 +151,7 @@ class NotifPanel(
         return if (m < 1) "sekarang" else if (m < 60) "$m mnt" else if (m < 1440) "${m / 60} j" else "${m / 1440} h"
     }
 
-    // Hapus semua: kartu keluar satu per satu dari atas ke bawah, lalu notifikasi dihapus
+    // Hapus semua: kartu keluar satu per satu, lalu notifikasi dihapus
     private fun hapusSemua() {
         val svc = NotifService.inst ?: return
         val n = list.childCount
@@ -173,7 +180,6 @@ class NotifPanel(
         }
     }
 
-    // Muat ulang daftar notifikasi (dipanggil saat ada perubahan realtime)
     fun refresh() {
         list.removeAllViews()
         val svc = NotifService.inst
@@ -207,9 +213,7 @@ class NotifPanel(
             val t = tv("Tidak ada notifikasi", 15f, Ui.w(170), false)
             t.gravity = Gravity.CENTER
             t.setPadding(0, dp(40), 0, 0)
-            t.alpha = 0f
             list.addView(t, LinearLayout.LayoutParams(mp, wc))
-            t.animate().alpha(1f).setDuration(300).start()
         }
         for (n in l) list.addView(card(n, svc), LinearLayout.LayoutParams(mp, wc).also { it.bottomMargin = dp(8) })
     }
@@ -264,7 +268,6 @@ class NotifPanel(
             if ((nt.flags and Notification.FLAG_AUTO_CANCEL) != 0) svc.cancelNotification(n.key)
             onClose()
         }
-        // Geser kiri/kanan untuk menghapus
         c.setOnTouchListener(object : View.OnTouchListener {
             var x0 = 0f
             var yy = 0f
