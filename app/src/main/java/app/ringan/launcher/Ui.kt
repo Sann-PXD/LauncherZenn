@@ -22,18 +22,18 @@ object Ui {
         return g
     }
 
-    // Putih dengan alpha a (0..255)
     fun w(a: Int): Int = Color.argb(a, 255, 255, 255)
 }
 
-// Liquid glass: isi tembus pandang, sorot atas, dan pinggiran terang bergradien
+// Liquid glass ringan: tanpa clipPath (lebih hemat GPU)
 class GlassDrawable(private val rad: Float, private val style: Int, private val rim: Float) : Drawable() {
     companion object {
         const val LIGHT = 0
         const val DARK = 1
         const val WIDGET = 2
         const val RIM = 3
-        const val CLEAR = 4   // sangat bening, wallpaper tembus
+        const val CLEAR = 4
+        const val CC = 5     // ubin Pusat Kontrol
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -41,7 +41,6 @@ class GlassDrawable(private val rad: Float, private val style: Int, private val 
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
     private val er = RectF()
-    private val clip = Path()
     private var rr = rad
 
     init {
@@ -53,21 +52,26 @@ class GlassDrawable(private val rad: Float, private val style: Int, private val 
         r.set(b)
         er.set(r.left + rim / 2, r.top + rim / 2, r.right - rim / 2, r.bottom - rim / 2)
         rr = min(rad, min(r.width(), r.height()) / 2f)
-        clip.reset()
-        clip.addRoundRect(r, rr, rr, Path.Direction.CW)
         val t = r.top
         val bt = r.bottom
         val cl = Shader.TileMode.CLAMP
         fill.shader = when (style) {
             LIGHT -> LinearGradient(0f, t, 0f, bt, Ui.w(70), Ui.w(22), cl)
             CLEAR -> LinearGradient(0f, t, 0f, bt, Ui.w(46), Ui.w(12), cl)
+            CC -> LinearGradient(0f, t, 0f, bt, Ui.w(96), Ui.w(66), cl)
             DARK -> LinearGradient(0f, t, 0f, bt, Color.argb(150, 40, 40, 46), Color.argb(130, 14, 14, 16), cl)
             WIDGET -> LinearGradient(r.left, t, r.right, bt, Color.argb(255, 24, 24, 26), Color.argb(255, 6, 6, 7), cl)
             else -> null
         }
+        val ha = when (style) {
+            WIDGET -> 24
+            CLEAR -> 64
+            CC -> 44
+            else -> 52
+        }
         hi.shader = LinearGradient(
-            0f, t, 0f, t + r.height() * 0.5f,
-            Ui.w(if (style == WIDGET) 24 else if (style == CLEAR) 64 else 52), Ui.w(0), cl
+            0f, t, 0f, bt,
+            intArrayOf(Ui.w(ha), Ui.w(0), Ui.w(0)), floatArrayOf(0f, 0.5f, 1f), cl
         )
         val cs = if (style == WIDGET) {
             intArrayOf(
@@ -82,10 +86,7 @@ class GlassDrawable(private val rad: Float, private val style: Int, private val 
 
     override fun draw(c: Canvas) {
         if (style != RIM) c.drawRoundRect(r, rr, rr, fill)
-        c.save()
-        c.clipPath(clip)
-        c.drawRect(r.left, r.top, r.right, r.top + r.height() * 0.5f, hi)
-        c.restore()
+        c.drawRoundRect(r, rr, rr, hi)
         c.drawRoundRect(er, rr - rim / 2, rr - rim / 2, edge)
     }
 
@@ -97,7 +98,7 @@ class GlassDrawable(private val rad: Float, private val style: Int, private val 
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-// Ubin folder ala HyperOS. mode 0: latar polos (1x1), 1: berpadding tanpa latar (latar kaca dari luar), 2: tanpa latar & padding
+// Ubin folder ala HyperOS. mode 0: latar polos (1x1), 1: berpadding tanpa latar, 2: tanpa latar & padding
 class FolderTileView(
     ctx: Context,
     private val bms: List<Bitmap?>,
@@ -147,7 +148,6 @@ class FolderTileView(
         }
     }
 
-    // Index ikon yang disentuh, atau -1
     fun hit(x: Float, y: Float): Int {
         val cl = cell()
         if (cl <= 0f) return -1
@@ -160,7 +160,6 @@ class FolderTileView(
     }
 }
 
-// Ikon kaca pembesar untuk tombol cari
 class SearchIconView(ctx: Context) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
