@@ -20,7 +20,7 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 
-// Jam besar angka tanpa latar, angkanya liquid glass. Mengikuti jam & format 12/24 jam HP
+// Jam besar angka tanpa latar. Di-cache sebagai layer GPU: teks besar tidak digambar ulang tiap frame
 class ClockBigView(ctx: Context) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -33,6 +33,7 @@ class ClockBigView(ctx: Context) : View(ctx) {
     }
 
     init {
+        setLayerType(LAYER_TYPE_HARDWARE, null)
         val tf = Typeface.create("sans-serif-condensed", Typeface.BOLD)
         for (x in arrayOf(p, s, dk)) {
             x.typeface = tf
@@ -93,7 +94,7 @@ class ClockBigView(ctx: Context) : View(ctx) {
     }
 }
 
-// Jam analog. Hanya menggambar ulang saat benar-benar terlihat di layar (hemat CPU/baterai)
+// Jam analog: jarum detik halus ~30fps, hanya menggambar saat terlihat di layar
 class AnalogClockView(ctx: Context) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val disc = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -160,12 +161,11 @@ class AnalogClockView(ctx: Context) : View(ctx) {
         hand(c, cx, cy, (t % 60000L) / 60000f * 360f, r * 0.9f, 1.3f * d, 210)
         c.drawCircle(cx, cy, 3.4f * d, dot)
         if (run) {
-            if (getGlobalVisibleRect(vis)) postInvalidateOnAnimation() else postDelayed(tick, 500)
+            if (getGlobalVisibleRect(vis)) postDelayed(tick, 33) else postDelayed(tick, 500)
         }
     }
 }
 
-// Baterai ala iPhone: cincin + ikon HP + persen
 class BatteryView(ctx: Context) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private var pct = 50
@@ -236,7 +236,7 @@ class BatteryView(ctx: Context) : View(ctx) {
     }
 }
 
-// Pembungkus widget bawaan HP: tahan lama mencegat sentuhan untuk menu/geser
+// Pembungkus: tahan lama mencegat sentuhan untuk menu/geser. UP/CANCEL selalu diteruskan
 class WidgetBox(ctx: Context) : FrameLayout(ctx) {
     var onFire: ((Float, Float) -> Unit)? = null
     var onEvent: ((MotionEvent) -> Unit)? = null
@@ -268,7 +268,10 @@ class WidgetBox(ctx: Context) : FrameLayout(ctx) {
             MotionEvent.ACTION_MOVE -> {
                 if (!fired && hypot(e.rawX - sx, e.rawY - sy) > slop) batalLp()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> batalLp()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (fired) onEvent?.invoke(e)
+                batalLp()
+            }
         }
         return fired
     }
