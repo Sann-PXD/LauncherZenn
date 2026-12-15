@@ -19,9 +19,10 @@ class PageView(ctx: Context) : FrameLayout(ctx) {
     override fun hasOverlappingRendering(): Boolean = false
 }
 
-// Pager halaman: snap halus, zoom-out + miring 3D + redup. Tanpa layer GPU (hemat RAM)
+// Pager halaman. style: 0 zoom dalam, 1 kubus 3D, 2 kipas, 3 geser biasa. Tanpa layer GPU (hemat RAM)
 class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     var pageW = 0
+    var style = 0
     var onPage: ((Int) -> Unit)? = null
     var onScroll: ((Int) -> Unit)? = null
     var onLong: (() -> Unit)? = null
@@ -30,7 +31,7 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
     private var flung = false
     private var lastPage = -1
     private var anim: ValueAnimator? = null
-    private val dens = ctx.resources.displayMetrics.density
+    private val cd = 12000f * ctx.resources.displayMetrics.density
     private val ease = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
     private val det = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
@@ -61,7 +62,7 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
 
     fun halaman(): Int = if (pageW > 0) (scrollX.toFloat() / pageW).roundToInt() else 0
 
-    fun go(page: Int, durasi: Long = 420L) {
+    fun go(page: Int, durasi: Long = 460L) {
         if (pageW <= 0) return
         val maxPage = max(0, jumlah() - 1)
         val x = page.coerceIn(0, maxPage) * pageW
@@ -75,23 +76,63 @@ class Pager(ctx: Context) : HorizontalScrollView(ctx) {
         anim = a
     }
 
+    // Efek pindah halaman. Halaman jauh dilewati supaya ringan
     fun efek() {
         val c = getChildAt(0) as? ViewGroup ?: return
         if (pageW <= 0) return
         for (i in 0 until c.childCount) {
             val v = c.getChildAt(i)
-            val o = ((scrollX - i * pageW).toFloat() / pageW).coerceIn(-1f, 1f)
+            val raw = (scrollX - i * pageW).toFloat() / pageW
+            if (abs(raw) > 1.15f) continue
+            val o = raw.coerceIn(-1f, 1f)
             val e = abs(o)
             val sm = e * e * (3f - 2f * e)
-            val s = 1f - 0.22f * sm
-            v.cameraDistance = 12000f * dens
-            v.pivotX = v.width / 2f
-            v.pivotY = v.height / 2f
-            v.rotationY = -o * 16f
-            v.scaleX = s
-            v.scaleY = s
-            v.alpha = 1f - 0.72f * sm
-            v.translationX = o * pageW * 0.07f
+            if (v.cameraDistance != cd) v.cameraDistance = cd
+            when (style) {
+                1 -> {
+                    // Kubus: halaman berputar pada sisi yang bersebelahan
+                    v.pivotX = if (o > 0f) v.width.toFloat() else 0f
+                    v.pivotY = v.height / 2f
+                    v.rotationY = -90f * o
+                    v.rotation = 0f
+                    v.scaleX = 1f
+                    v.scaleY = 1f
+                    v.translationX = 0f
+                    v.alpha = 1f - 0.35f * sm
+                }
+                2 -> {
+                    // Kipas: miring dari titik putar di bawah layar
+                    v.pivotX = v.width / 2f
+                    v.pivotY = v.height * 1.15f
+                    v.rotation = -o * 20f
+                    v.rotationY = 0f
+                    val s = 1f - 0.12f * sm
+                    v.scaleX = s
+                    v.scaleY = s
+                    v.translationX = 0f
+                    v.alpha = 1f - 0.65f * sm
+                }
+                3 -> {
+                    v.rotationY = 0f
+                    v.rotation = 0f
+                    v.scaleX = 1f
+                    v.scaleY = 1f
+                    v.translationX = 0f
+                    v.alpha = 1f
+                }
+                else -> {
+                    // Zoom dalam: mengecil tegas, miring 3D, memudar, ada paralaks
+                    v.pivotX = v.width / 2f
+                    v.pivotY = v.height / 2f
+                    v.rotation = 0f
+                    v.rotationY = -o * 26f
+                    val s = 1f - 0.32f * sm
+                    v.scaleX = s
+                    v.scaleY = s
+                    v.alpha = 1f - 0.88f * sm
+                    v.translationX = o * pageW * 0.14f
+                }
+            }
         }
     }
 
