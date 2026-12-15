@@ -23,14 +23,14 @@ object FolderSizes {
 class Item(val type: Int, val id: String) {
     var name = ""
     var keys = ArrayList<String>()
-    var fp = ArrayList<Int>()   // posisi isi folder (baris*4+kolom), sejajar dengan keys
+    var fp = ArrayList<Int>()   // posisi isi folder (baris*kolomFolder+kolom), sejajar dengan keys
     var size = "1x1"
     var col = -1
     var row = -1
     var kind = ""
-    var sc = 1                  // lebar widget (sel), -1 = selebar layar
+    var sc = 1
     var sr = 1
-    var wid = -1                // id widget bawaan HP
+    var wid = -1
 
     fun spanC(cols: Int): Int = when (type) {
         WIDGET -> if (sc < 0) cols else min(max(sc, 1), cols)
@@ -86,6 +86,13 @@ class Item(val type: Int, val id: String) {
         }
     }
 
+    // Rapatkan posisi isi folder jadi berurutan (dipakai saat ukuran folder berubah)
+    fun compactFp() {
+        fixFp()
+        val idx = keys.indices.sortedBy { fp[it] }
+        for ((n, i) in idx.withIndex()) fp[i] = n
+    }
+
     companion object {
         const val APP = 0
         const val FOLDER = 1
@@ -100,7 +107,6 @@ class Tata {
     var dock: MutableList<String> = ArrayList()   // 4 slot per slide, "" = kosong
     var removed: MutableSet<String> = HashSet()
 
-    // Dock selalu kelipatan 4 slot (satu slide = 4 slot)
     fun padDock() {
         while (dock.size < 4 || dock.size % 4 != 0) dock.add("")
     }
@@ -196,7 +202,6 @@ class Tata {
         return s
     }
 
-    // Hapus app dari mana pun. Slot dock hanya dikosongkan (posisi slot lain tetap)
     fun removeKey(key: String) {
         val di = dock.indexOf(key)
         if (di >= 0) dock[di] = ""
