@@ -49,6 +49,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
+import java.security.MessageDigest
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -67,6 +69,7 @@ class MainActivity : Activity() {
         const val SRC_PANEL = 4
         const val SRC_LIST = 5
         const val SRC_PICKER = 6
+        const val SRC_AZ = 7
     }
 
     class App(
@@ -140,9 +143,14 @@ class MainActivity : Activity() {
     private val wm: WallpaperManager by lazy { WallpaperManager.getInstance(this) }
 
     private var tata = Tata()
-    private var apps: List<App> = emptyList()
+    private var allApps: List<App> = emptyList()   // semua app, termasuk yang tersembunyi
+    private var apps: List<App> = emptyList()       // hanya yang terlihat
     private val appMap = HashMap<String, App>()
     private val libCat = HashMap<String, String>()
+    private val hidden = HashSet<String>()
+
+    // Satu thread latar bersama (lebih hemat dari membuat Thread baru terus-menerus)
+    private val io = Executors.newSingleThreadExecutor()
 
     private val bitmaps = HashMap<String, Bitmap>()
     private val fullKeys = HashSet<String>()
@@ -219,6 +227,13 @@ class MainActivity : Activity() {
     private var sheetHidden = false
     private var notifPanel: NotifPanel? = null
     private var ccPanel: ControlCenter? = null
+    private var daftarPanel: FrameLayout? = null
+    private var pinPad: PinPad? = null
+
+    // Gestur dua jari geser ke bawah = daftar app A-Z
+    private var twoY0 = 0f
+    private var twoOn = false
+    private var twoDone = false
     private var pullY0 = 0f
     private var pulling = false
 
@@ -295,6 +310,13 @@ class MainActivity : Activity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
+    private fun bg(r: () -> Unit) {
+        try {
+            io.execute { r() }
+        } catch (e: Exception) {
+        }
+    }
+
     private fun kolom() = prefs.getInt("cols", 4).coerceIn(3, 6)
 
     private fun baris() = prefs.getInt("rows", 5).coerceIn(4, 8)
@@ -328,7 +350,8 @@ class MainActivity : Activity() {
         frameY = tmp[1]
     }
 
-    private fun bolehPull() = !dragging && !selMode && sheetBox == null && ccPanel == null && notifPanel == null && rsItem == null
+    private fun bolehPull() = !dragging && !selMode && sheetBox == null && ccPanel == null && notifPanel == null && rsItem == null &&
+        daftarPanel == null && pinPad == null
 
     // ---------- Siklus hidup ----------
 
@@ -363,6 +386,7 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("fpv2", true).apply()
         }
         muatLibCat()
+        muatHidden()
 
         pager = Pager(this)
         pager.style = prefs.getInt("efek", 0)
@@ -645,6 +669,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         getSystemService(LauncherApps::class.java).unregisterCallback(cb)
         NotifService.onChange = null
+        io.shutdownNow()
         super.onDestroy()
     }
 
@@ -655,6 +680,9 @@ class MainActivity : Activity() {
         tutupSheet(false)
         tutupNotif(false)
         tutupCC(false)
+        tutupDaftar(false)
+        pinPad?.let { overlay.removeView(it) }
+        pinPad = null
         selesaiResize()
         tutupKeyboard()
         if (selMode) keluarPilih()
@@ -662,8 +690,13 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (menuCard != null) {
+        if (pinPad != null) {
+            pinPad?.let { overlay.removeView(it) }
+            pinPad = null
+        } else if (menuCard != null) {
             tutupMenu()
+        } else if (daftarPanel != null) {
+            tutupDaftar(true)
         } else if (ccPanel != null) {
             tutupCC(true)
         } else if (rsItem != null) {
@@ -679,6 +712,44 @@ class MainActivity : Activity() {
         } else if (pager.halaman() != 0) {
             pager.go(0)
         }
+    }
+
+    // Dua jari geser dari atas ke bawah di mana saja = daftar semua app A-Z
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (twoDone) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                twoDone = false
+                twoOn = false
+            }
+            return true
+        }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (ev.pointerCount == 2) {
+                    twoY0 = (ev.getY(0) + ev.getY(1)) / 2f
+                    twoOn = true
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (twoOn && ev.pointerCount == 2) {
+                    val y = (ev.getY(0) + ev.getY(1)) / 2f
+                    if (y - twoY0 > dp(90) && bolehPull()) {
+                        twoDone = true
+                        val c = MotionEvent.obtain(ev)
+                        c.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(c)
+                        c.recycle()
+                        bukaDaftar()
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (ev.pointerCount <= 2) twoOn = false
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> twoOn = false
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     @Suppress("DEPRECATION")
@@ -778,7 +849,7 @@ class MainActivity : Activity() {
     private fun cekBlur() {
         val popup = sheetBox != null && !sheetHidden
         val lain = folderPanel != null || notifPanel != null
-        blur(popup || ccPanel != null || (lain && prefs.getBoolean("blur", false)))
+        blur(popup || ccPanel != null || daftarPanel != null || (lain && prefs.getBoolean("blur", false)))
     }
 
     // Wallpaper dikirim paling sering tiap ~70ms (bukan tiap frame) supaya geser halaman ringan
@@ -895,11 +966,11 @@ class MainActivity : Activity() {
     private fun refresh() {
         val gen = ++generasi
         val px = iconTarget()
-        val kecil = min(px, dp(46))
+        val kecil = min(px, dp(42))
         val want = HashSet<String>(tata.placedKeys())
         val pk = prefs.getString("pack", "") ?: ""
         val dens = resources.displayMetrics.densityDpi
-        Thread {
+        bg {
             try {
                 val la = getSystemService(LauncherApps::class.java)
                 val um = getSystemService(UserManager::class.java)
@@ -927,7 +998,7 @@ class MainActivity : Activity() {
                 if (list.isEmpty()) {
                     // Sistem belum siap (misalnya baru dibuka kunci): coba lagi sebentar
                     runOnUiThread { ulangRefresh(gen) }
-                    return@Thread
+                    return@bg
                 }
                 list.sortBy { it.label.lowercase() }
                 val pack = if (pk.isNotEmpty()) muatPack(pk) else null
@@ -942,7 +1013,7 @@ class MainActivity : Activity() {
             } catch (e: Throwable) {
                 runOnUiThread { ulangRefresh(gen) }
             }
-        }.start()
+        }
     }
 
     private fun ulangRefresh(gen: Int) {
@@ -956,9 +1027,10 @@ class MainActivity : Activity() {
         list: List<App>, bm: Map<String, Bitmap>, infos: HashMap<String, LauncherActivityInfo>,
         pack: Pack?, want: Set<String>
     ) {
-        apps = list
+        allApps = list
+        apps = list.filter { it.key !in hidden }
         appMap.clear()
-        for (a in list) appMap[a.key] = a
+        for (a in apps) appMap[a.key] = a
         bitmaps.clear()
         bitmaps.putAll(bm)
         infoMap = infos
@@ -967,7 +1039,7 @@ class MainActivity : Activity() {
         for (k in want) {
             if (appMap.containsKey(k)) fullKeys.add(k)
         }
-        if (list.isNotEmpty()) rekonsiliasi(list)
+        if (apps.isNotEmpty()) rekonsiliasi(apps)
         rebuild()
     }
 
@@ -981,7 +1053,7 @@ class MainActivity : Activity() {
         val dens = resources.displayMetrics.densityDpi
         val pack = packCache
         val infos = infoMap
-        Thread {
+        bg {
             try {
                 val res = HashMap<String, Bitmap>()
                 for (a in aps) res[a.key] = ikonBitmap(a, infos[a.key], pack, px, dens)
@@ -991,7 +1063,7 @@ class MainActivity : Activity() {
                 }
             } catch (e: Throwable) {
             }
-        }.start()
+        }
     }
 
     // Aplikasi hanya dihapus dari tata letak kalau benar-benar sudah tidak terpasang
@@ -1014,18 +1086,18 @@ class MainActivity : Activity() {
         tata.padDock()
         for (i in tata.dock.indices) {
             val k = tata.dock[i]
-            if (k.isNotEmpty() && k !in valid && !terpasang(k)) tata.dock[i] = ""
+            if (k.isNotEmpty() && (k in hidden || (k !in valid && !terpasang(k)))) tata.dock[i] = ""
         }
         for (pg in tata.pages) {
             val it2 = pg.iterator()
             while (it2.hasNext()) {
                 val item = it2.next()
-                if (item.type == Item.APP && item.id !in valid && !terpasang(item.id)) {
+                if (item.type == Item.APP && (item.id in hidden || (item.id !in valid && !terpasang(item.id)))) {
                     it2.remove()
                 } else if (item.type == Item.FOLDER) {
                     val ok = HashSet<String>(valid)
                     for (k in item.keys) {
-                        if (k !in valid && terpasang(k)) ok.add(k)
+                        if (k !in valid && k !in hidden && terpasang(k)) ok.add(k)
                     }
                     item.retain(ok)
                 }
@@ -1074,6 +1146,306 @@ class MainActivity : Activity() {
     }
 
     // ---------- Kategori library buatan sendiri ----------
+
+
+    // ---------- App tersembunyi + kode 4 angka ----------
+
+    private fun muatHidden() {
+        val s = prefs.getString("hidden", "") ?: ""
+        for (k in s.split("|")) {
+            if (k.isNotEmpty()) hidden.add(k)
+        }
+    }
+
+    private fun simpanHidden() {
+        prefs.edit().putString("hidden", hidden.joinToString("|")).apply()
+    }
+
+    private fun adaPin() = prefs.getString("pin_h", null) != null
+
+    private fun hashPin(pin: String, salt: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val b = md.digest((salt + pin).toByteArray())
+        val sb = StringBuilder()
+        for (x in b) sb.append(String.format("%02x", x))
+        return sb.toString()
+    }
+
+    private fun simpanPin(pin: String) {
+        val salt = System.nanoTime().toString() + packageName
+        prefs.edit().putString("pin_s", salt).putString("pin_h", hashPin(pin, salt)).apply()
+    }
+
+    private fun cekPin(pin: String): Boolean =
+        prefs.getString("pin_h", null) == hashPin(pin, prefs.getString("pin_s", "") ?: "")
+
+    // Tampilkan papan kode. cek mengembalikan true kalau kode benar (papan ditutup)
+    private fun mintaPin(judulPad: String, sub: String, cek: (String) -> Boolean) {
+        pinPad?.let { overlay.removeView(it) }
+        var ref: PinPad? = null
+        val pad = PinPad(this, judulPad, sub, cek) {
+            val r = ref
+            if (r != null) {
+                overlay.removeView(r)
+                if (pinPad === r) pinPad = null
+            }
+        }
+        ref = pad
+        pinPad = pad
+        overlay.addView(pad, FrameLayout.LayoutParams(MP, MP))
+    }
+
+    // Buat kode baru: masukkan dua kali
+    private fun buatPin(judulPad: String, selesai: () -> Unit) {
+        mintaPin(judulPad, "Masukkan 4 angka") { p1 ->
+            mintaPin("Ulangi kode", "Masukkan lagi untuk memastikan") { p2 ->
+                if (p2 == p1) {
+                    simpanPin(p1)
+                    selesai()
+                    true
+                } else {
+                    toast("Kode tidak sama")
+                    false
+                }
+            }
+            true
+        }
+    }
+
+    private fun sembunyikan(keys: List<String>) {
+        val ks = keys.filter { appMap.containsKey(it) }
+        if (ks.isEmpty()) return
+        if (adaPin()) {
+            sembunyikanLangsung(ks)
+        } else {
+            buatPin("Buat kode") { sembunyikanLangsung(ks) }
+        }
+    }
+
+    private fun sembunyikanLangsung(ks: List<String>) {
+        for (k in ks) {
+            tata.removeKey(k)
+            tata.removed.add(k)
+            hidden.add(k)
+        }
+        tata.cleanFolders()
+        simpanHidden()
+        tutupFolder(false)
+        tutupDaftar(false)
+        terapkanHidden()
+        toast("${ks.size} app disembunyikan. Buka lewat gembok di riwayat notifikasi")
+    }
+
+    private fun sembunyikanPilihan() {
+        val ks = selKeys.toList()
+        keluarPilih()
+        sembunyikan(ks)
+    }
+
+    // Hitung ulang daftar app yang terlihat, lalu bangun ulang tampilan
+    private fun terapkanHidden() {
+        apps = allApps.filter { it.key !in hidden }
+        appMap.clear()
+        for (a in apps) appMap[a.key] = a
+        rekonsiliasi(apps)
+        libDirty = true
+        rebuild()
+    }
+
+    private fun bukaKunci() {
+        if (!adaPin() || hidden.isEmpty()) {
+            toast("Belum ada app tersembunyi")
+            return
+        }
+        mintaPin("Masukkan kode", "Untuk melihat app tersembunyi") { k ->
+            if (cekPin(k)) {
+                tutupNotif(true)
+                frame.postDelayed({ bukaSheet(viewBrankas()) }, 320)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun keluarkanApp(a: App) {
+        hidden.remove(a.key)
+        tata.removed.remove(a.key)
+        simpanHidden()
+        terapkanHidden()
+        toast("${a.label} dikembalikan")
+        bukaSheet(viewBrankas())
+    }
+
+    private fun viewBrankas(): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.addView(judul("Aplikasi tersembunyi"))
+        val daftar = allApps.filter { it.key in hidden }
+        if (daftar.isEmpty()) {
+            val t = tv("Belum ada app tersembunyi", 14f, Ui.w(170))
+            t.setPadding(dp(4), dp(8), 0, dp(16))
+            box.addView(t)
+        }
+        for (a in daftar) {
+            val row = LinearLayout(this)
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.background = glass(GlassDrawable.CLEAR, 16)
+            row.setPadding(dp(12), dp(8), dp(10), dp(8))
+            val img = ImageView(this)
+            img.setImageBitmap(bitmaps[a.key])
+            row.addView(img, LinearLayout.LayoutParams(dp(40), dp(40)))
+            val t = tv(a.label, 15f)
+            t.maxLines = 1
+            t.ellipsize = TextUtils.TruncateAt.END
+            t.setPadding(dp(12), 0, dp(8), 0)
+            row.addView(t, LinearLayout.LayoutParams(0, WC, 1f))
+            val k = tv("Keluarkan", 12.5f, Color.WHITE, true)
+            k.gravity = Gravity.CENTER
+            k.setPadding(dp(14), 0, dp(14), 0)
+            k.background = glass(GlassDrawable.LIGHT, 15)
+            k.setOnClickListener { keluarkanApp(a) }
+            row.addView(k, LinearLayout.LayoutParams(WC, dp(32)))
+            row.setOnClickListener {
+                tutupSheet(false)
+                buka(a, null)
+            }
+            val lp = LinearLayout.LayoutParams(MP, WC)
+            lp.bottomMargin = dp(8)
+            box.addView(row, lp)
+        }
+        val aksi = LinearLayout(this)
+        val ubah = tv("Ubah kode", 14f, Color.WHITE, true)
+        ubah.gravity = Gravity.CENTER
+        ubah.background = glass(GlassDrawable.LIGHT, 18)
+        ubah.setOnClickListener { buatPin("Kode baru") { toast("Kode diubah") } }
+        val lpa = LinearLayout.LayoutParams(0, dp(40), 1f)
+        lpa.setMargins(dp(4), dp(8), dp(4), 0)
+        aksi.addView(ubah, lpa)
+        val tutup = tv("Tutup", 14f, Color.WHITE, true)
+        tutup.gravity = Gravity.CENTER
+        tutup.background = glass(GlassDrawable.LIGHT, 18)
+        tutup.setOnClickListener { tutupSheet(true) }
+        val lpb = LinearLayout.LayoutParams(0, dp(40), 1f)
+        lpb.setMargins(dp(4), dp(8), dp(4), 0)
+        aksi.addView(tutup, lpb)
+        val sv = ScrollView(this)
+        sv.overScrollMode = View.OVER_SCROLL_NEVER
+        sv.addView(box)
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        val tinggi = min(dp(60) * max(1, daftar.size) + dp(70), resources.displayMetrics.heightPixels * 55 / 100)
+        wrap.addView(sv, LinearLayout.LayoutParams(MP, tinggi))
+        wrap.addView(aksi, LinearLayout.LayoutParams(MP, WC))
+        return wrap
+    }
+
+    private fun ubahKodeDariPengaturan() {
+        if (!adaPin()) {
+            toast("Belum ada kode. Kode dibuat saat pertama kali menyembunyikan app")
+            return
+        }
+        mintaPin("Kode lama", "Masukkan kode saat ini") { k ->
+            if (cekPin(k)) {
+                buatPin("Kode baru") { toast("Kode diubah") }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    // ---------- Daftar semua app A-Z (dua jari geser ke bawah) ----------
+
+    private fun bukaDaftar() {
+        if (daftarPanel != null) return
+        tutupKeyboard()
+        val p = FrameLayout(this)
+        p.setBackgroundColor(Color.argb(228, 0, 0, 0))
+        p.isClickable = true
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16), topInset + dp(64), dp(44), navInset + dp(20))
+        val anchors = LinkedHashMap<String, View>()
+        var cur = ""
+        var card: LinearLayout? = null
+        for (a in apps) {
+            val h = a.label.trim().take(1).uppercase()
+            val hh = if (h.isNotEmpty() && h[0].isLetter()) h else "#"
+            if (hh != cur) {
+                cur = hh
+                val hd = headerLib(hh)
+                anchors[hh] = hd
+                col.addView(hd)
+                val c = LinearLayout(this)
+                c.orientation = LinearLayout.VERTICAL
+                c.background = glass(GlassDrawable.LIGHT, 18)
+                col.addView(c, LinearLayout.LayoutParams(MP, WC))
+                card = c
+            }
+            card!!.addView(rowApp(a, SRC_AZ), LinearLayout.LayoutParams(MP, dp(56)))
+        }
+        val sv = ScrollView(this)
+        sv.overScrollMode = View.OVER_SCROLL_NEVER
+        sv.isVerticalScrollBarEnabled = false
+        sv.addView(col)
+        p.addView(sv, FrameLayout.LayoutParams(MP, MP))
+        val ttl = tv("Semua app", 22f, Color.WHITE, true)
+        val lt = FrameLayout.LayoutParams(WC, WC, Gravity.TOP or Gravity.START)
+        lt.leftMargin = dp(20)
+        lt.topMargin = topInset + dp(18)
+        p.addView(ttl, lt)
+        val x = tv("✕", 15f, Color.WHITE, true)
+        x.gravity = Gravity.CENTER
+        x.background = glass(GlassDrawable.CC, 18)
+        x.setOnClickListener { tutupDaftar(true) }
+        val lx = FrameLayout.LayoutParams(dp(36), dp(36), Gravity.TOP or Gravity.END)
+        lx.rightMargin = dp(16)
+        lx.topMargin = topInset + dp(14)
+        p.addView(x, lx)
+
+        // Indeks huruf di kanan: sentuh/geser untuk loncat
+        val kunci = anchors.keys.toList()
+        if (kunci.isNotEmpty()) {
+            val idx = LinearLayout(this)
+            idx.orientation = LinearLayout.VERTICAL
+            for (k in kunci) {
+                val t = tv(k, 10.5f, Ui.w(200), true)
+                t.gravity = Gravity.CENTER
+                idx.addView(t, LinearLayout.LayoutParams(MP, 0, 1f))
+            }
+            idx.setOnTouchListener { v, e ->
+                val n = kunci.size
+                val i = (e.y / max(1, v.height) * n).toInt().coerceIn(0, n - 1)
+                val tgt = anchors[kunci[i]]
+                if (tgt != null) sv.scrollTo(0, tgt.top)
+                true
+            }
+            val hIdx = min(kunci.size * dp(19), frame.height * 3 / 4)
+            val li = FrameLayout.LayoutParams(dp(26), hIdx, Gravity.END or Gravity.CENTER_VERTICAL)
+            li.rightMargin = dp(8)
+            p.addView(idx, li)
+        }
+        p.alpha = 0f
+        p.translationY = -dp(60).toFloat()
+        overlay.addView(p, FrameLayout.LayoutParams(MP, MP))
+        daftarPanel = p
+        cekBlur()
+        p.animate().alpha(1f).translationY(0f).setDuration(380).setInterpolator(quint).start()
+    }
+
+    private fun tutupDaftar(anim: Boolean) {
+        val p = daftarPanel ?: return
+        daftarPanel = null
+        bersihReg(3)
+        cekBlur()
+        if (!anim) {
+            overlay.removeView(p)
+            return
+        }
+        p.animate().alpha(0f).translationY(-dp(60).toFloat()).setDuration(280)
+            .withEndAction { overlay.removeView(p) }.start()
+    }
 
     private fun catOf(a: App): String = libCat[a.key] ?: a.cat
 
@@ -1443,6 +1815,7 @@ class MainActivity : Activity() {
     private fun grupDari(src: Int): Int = when (src) {
         SRC_HOME, SRC_DOCK -> 0
         SRC_LIB, SRC_LIST -> 1
+        SRC_AZ -> 3
         else -> 2
     }
 
@@ -1661,11 +2034,11 @@ class MainActivity : Activity() {
                 libBox.addView(c, LinearLayout.LayoutParams(MP, WC))
                 card = c
             }
-            card!!.addView(rowApp(a), LinearLayout.LayoutParams(MP, dp(56)))
+            card!!.addView(rowApp(a, SRC_LIST), LinearLayout.LayoutParams(MP, dp(56)))
         }
     }
 
-    private fun rowApp(a: App): View {
+    private fun rowApp(a: App, src: Int): View {
         val cell = FrameLayout(this)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
@@ -1681,7 +2054,7 @@ class MainActivity : Activity() {
         cell.addView(row, FrameLayout.LayoutParams(MP, MP))
         val bl = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.END or Gravity.CENTER_VERTICAL)
         bl.rightMargin = dp(14)
-        pasangAksi(cell, a, img, cell, bl, SRC_LIST, null)
+        pasangAksi(cell, a, img, cell, bl, src, null)
         return cell
     }
 
@@ -2122,7 +2495,7 @@ class MainActivity : Activity() {
         val a: App? = if (ref.type == Item.APP) appMap[ref.key] else null
         val m = ArrayList<Aksi>()
         if (ref.type == Item.APP && a != null) {
-            val lib = ref.src == SRC_LIB || ref.src == SRC_LIST || ref.src == SRC_PANEL
+            val lib = ref.src == SRC_LIB || ref.src == SRC_LIST || ref.src == SRC_PANEL || ref.src == SRC_AZ
             if (ref.src == SRC_HOME || ref.src == SRC_DOCK) {
                 m.add(Aksi("Hapus dari layar utama", false) { hapusDariHome(ref.key) })
             }
@@ -2134,6 +2507,7 @@ class MainActivity : Activity() {
                 m.add(Aksi("Pindah kategori", false) { pindahKategori(a) })
             }
             m.add(Aksi("Pilih beberapa", false) { mulaiPilih(if (lib) SRC_LIB else SRC_HOME, ref.key) })
+            m.add(Aksi("Sembunyikan", false) { sembunyikan(listOf(ref.key)) })
             m.add(Aksi("Info app", false) { infoApp(a) })
             m.add(Aksi("Hapus app", true) { hapusApp(a) })
         } else if (ref.type == Item.FOLDER && ref.item != null) {
@@ -2221,6 +2595,7 @@ class MainActivity : Activity() {
         tata.removed.remove(key)
         tata.pages[tata.pages.size - 1].add(Item(Item.APP, key))
         tutupFolder(false)
+        tutupDaftar(false)
         simpanTata()
         rebuild()
         toast("Ditambahkan ke layar utama")
@@ -2397,6 +2772,7 @@ class MainActivity : Activity() {
         } else {
             bar.addView(tombolBar("＋ Layar") { tambahPilihan() })
         }
+        bar.addView(tombolBar("Sembunyi") { sembunyikanPilihan() })
         bar.addView(tombolBar("✕") { keluarPilih() })
         val lp = FrameLayout.LayoutParams(MP, WC, Gravity.BOTTOM)
         lp.setMargins(dp(12), 0, dp(12), navInset + dp(14))
@@ -2476,6 +2852,7 @@ class MainActivity : Activity() {
             }
         }
         tutupFolder(false)
+        tutupDaftar(false)
         keluarPilih()
         simpanTata()
         rebuild()
@@ -2893,6 +3270,10 @@ class MainActivity : Activity() {
         box.addView(kartuTombol("Icon pack", namaPack()) {
             tutupSheet(true)
             pilihPack()
+        })
+        box.addView(kartuTombol("Kode app tersembunyi", if (adaPin()) "Ubah" else "Belum ada") {
+            tutupSheet(true)
+            ubahKodeDariPengaturan()
         })
         box.addView(kartuTombol("Launcher default", if (isDefault()) "Aktif" else "Belum") {
             tutupSheet(true)
@@ -3387,7 +3768,7 @@ class MainActivity : Activity() {
         }
         val u = l[(photoIdx[id] ?: 0) % l.size]
         val sz = photoSz[id] ?: intArrayOf(400, 400)
-        Thread {
+        bg {
             val b = dekode(u, max(sz[0], 200), max(sz[1], 200))
             runOnUiThread {
                 if (b != null) {
@@ -3395,7 +3776,7 @@ class MainActivity : Activity() {
                     photoViews[id]?.tampil(b, true)
                 }
             }
-        }.start()
+        }
     }
 
     private fun dekode(u: Uri, w: Int, h: Int): Bitmap? {
@@ -3486,6 +3867,7 @@ class MainActivity : Activity() {
         val p = NotifPanel(
             this,
             { pkg -> iconNotif(pkg) },
+            { pkg -> hidden.any { it.substringBefore("/") == pkg } },
             { tutupNotif(true) },
             {
                 try {
@@ -3493,7 +3875,8 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     toast("Buka Pengaturan > Akses notifikasi")
                 }
-            }
+            },
+            { bukaKunci() }
         )
         p.setInsets(topInset, navInset)
         p.translationY = frame.height.toFloat()
@@ -3529,6 +3912,7 @@ class MainActivity : Activity() {
     private fun buka(a: App, v: View?) {
         tutupKeyboard()
         tutupFolder(false)
+        tutupDaftar(false)
         val la = getSystemService(LauncherApps::class.java)
         var rect: Rect? = null
         var opts: Bundle? = null
