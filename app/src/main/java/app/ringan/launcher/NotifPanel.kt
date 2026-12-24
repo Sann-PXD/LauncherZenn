@@ -29,12 +29,14 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-// Pusat notifikasi: naik dari bawah. Tarik bagian atas (jam) ke bawah untuk menutup
+// Riwayat notifikasi: naik dari bawah. Gembok di kiri atas membuka app tersembunyi (perlu kode)
 class NotifPanel(
     ctx: Context,
     private val iconFor: (String) -> Drawable?,
+    private val sembunyi: (String) -> Boolean,
     private val onClose: () -> Unit,
-    private val onAkses: () -> Unit
+    private val onAkses: () -> Unit,
+    private val onKunci: () -> Unit
 ) : FrameLayout(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
@@ -43,6 +45,7 @@ class NotifPanel(
     private val time = TextView(ctx)
     private val list = LinearLayout(ctx)
     private val clear = TextView(ctx)
+    private val lockBtn = FrameLayout(ctx)
     private var y0 = 0f
     private val rc = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) = head()
@@ -74,7 +77,6 @@ class NotifPanel(
         time.typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
         header.addView(date, LinearLayout.LayoutParams(mp, wc))
         header.addView(time, LinearLayout.LayoutParams(mp, wc))
-        // Tarik ke bawah untuk menutup
         header.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> y0 = e.rawY
@@ -108,11 +110,24 @@ class NotifPanel(
         lpC.topMargin = dp(10)
         col.addView(clear, lpC)
         addView(col, LayoutParams(mp, mp))
+
+        // Gembok kiri atas
+        val li = LockIconView(ctx)
+        lockBtn.addView(li, LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        lockBtn.background = GlassDrawable(dp(20).toFloat(), GlassDrawable.CC, dp(1) * 1.2f)
+        lockBtn.setOnClickListener { onKunci() }
+        val lpL = LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START)
+        lpL.leftMargin = dp(16)
+        lpL.topMargin = dp(40)
+        addView(lockBtn, lpL)
         head()
     }
 
     fun setInsets(top: Int, bot: Int) {
         col.setPadding(dp(16), top + dp(14), dp(16), bot + dp(14))
+        val lp = lockBtn.layoutParams as LayoutParams
+        lp.topMargin = top + dp(10)
+        lockBtn.layoutParams = lp
     }
 
     private fun head() {
@@ -151,7 +166,6 @@ class NotifPanel(
         return if (m < 1) "sekarang" else if (m < 60) "$m mnt" else if (m < 1440) "${m / 60} j" else "${m / 1440} h"
     }
 
-    // Hapus semua: kartu keluar satu per satu, lalu notifikasi dihapus
     private fun hapusSemua() {
         val svc = NotifService.inst ?: return
         val n = list.childCount
@@ -206,8 +220,10 @@ class NotifPanel(
         } catch (e: Exception) {
             emptyArray()
         }
-        val l = arr.filter { !it.isOngoing && (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 }
-            .sortedByDescending { it.postTime }
+        // Notifikasi dari app tersembunyi tidak ditampilkan
+        val l = arr.filter {
+            !it.isOngoing && (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 && !sembunyi(it.packageName)
+        }.sortedByDescending { it.postTime }
         clear.visibility = if (l.isEmpty()) View.GONE else View.VISIBLE
         if (l.isEmpty()) {
             val t = tv("Tidak ada notifikasi", 15f, Ui.w(170), false)
